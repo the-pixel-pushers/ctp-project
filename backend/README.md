@@ -60,6 +60,8 @@ runs against that proxy, and images are processed concurrently on a shared `Thre
   "total_processed": 2,
   "results": [
     {
+      "index": 0,
+      "client_id": "b2f0...",
       "filename": "img_01.jpg",
       "status": "success",
       "analyses": {
@@ -79,11 +81,14 @@ runs against that proxy, and images are processed concurrently on a shared `Thre
       },
       "error": null
     },
-    {"filename": "broken.jpg", "status": "error", "analyses": {}, "error": "File is corrupted or not a supported image"}
+    {"index": 1, "client_id": "c91e...", "filename": "broken.jpg", "status": "error", "analyses": {}, "error": "File is corrupted or not a supported image"}
   ]
 }
 ```
 
+- Matching results to files: `index` is the file's zero-based position in the upload. `client_id` echoes the
+  optional form field `client_ids` (one per file, same order; a length mismatch returns 422, and when omitted
+  `client_id` is `null`). Use it rather than `filename`, which can repeat within a batch.
 - Image-level `error`: the file couldn't be read (wrong type, too large, corrupt).
 - Analyzer-level `error`: one analyzer crashed; the other analyzers still report.
 
@@ -103,7 +108,7 @@ blurred background, so the analyzer builds a **local sharpness map** instead:
 | Flag | When |
 |---|---|
 | `SHARP` | At least `sharp_area_ratio` (50%) of the informative tiles are sharp |
-| `SHALLOW_FOCUS` | The subject cluster has ≥ `min_subject_tiles` (2) tiles **and** is ≥ `min_focus_ratio` (4×) sharper than the background median. This is accepted intentional blur. |
+| `SHALLOW_FOCUS` | The subject cluster has ≥ `min_subject_tiles` (2) tiles **and** is ≥ `min_focus_ratio` (4×) sharper than the background median, **and** the cluster holds ≥ `min_subject_cluster_share` (50%) of all sharp tiles (scattered specks don't count), unless the cluster has ≥ `confident_subject_tiles` (5) tiles. This is accepted intentional blur. |
 | `BLURRY` | Anything else: camera shake, motion blur, missed focus, isolated sharp specks |
 
 `score = s / (s + threshold)`, where `s` is the subject's mean sharpness, or for `BLURRY` the
@@ -162,6 +167,8 @@ Override any setting with an environment variable (or a `.env` file):
 | `PHOTOSORT_BLUR_SHARP_AREA_RATIO` | `0.5` |
 | `PHOTOSORT_BLUR_MIN_SUBJECT_TILES` | `2` |
 | `PHOTOSORT_BLUR_MIN_FOCUS_RATIO` | `4.0` |
+| `PHOTOSORT_BLUR_MIN_SUBJECT_CLUSTER_SHARE` | `0.5` |
+| `PHOTOSORT_BLUR_CONFIDENT_SUBJECT_TILES` | `5` |
 | `PHOTOSORT_BLUR_DENOISE` | `true` |
 | `PHOTOSORT_OVEREXPOSURE_BRIGHTNESS_THRESHOLD` | `190.0` |
 | `PHOTOSORT_OVEREXPOSURE_HIGHLIGHT_LEVEL` | `250` |
