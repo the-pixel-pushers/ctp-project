@@ -11,16 +11,24 @@ Other rules with a meaningful share are returned as alternatives.
 
 Calibration (pixel rules) on the user's test folders, share of photos matching:
 
-    rule (pixel)                        landscapes  birds  Concert  sport
-    concert: dark + vivid colored light      4%       8%     48%     15%
-    sports: soft texture + darker top        4%      15%      8%     65%
-    landscape: open sky at the top          63%      25%     32%      5%
+    rule (pixel)                        landscapes  birds  Concert  sport  people*
+    people: a clear face (>= 5% wide)        0%       0%      8%     10%    64%
+    concert: dark + vivid colored light      4%       8%     48%     15%    27%
+    sports: soft texture + darker top        4%      15%      8%     65%    53%
+    landscape: open sky at the top          63%      25%     32%      5%     1%
+
+    * a dark, low-key fashion/people shoot (Sony originals exported without camera settings)
+
+The people rule comes first: without it that shoot read as Sports (its blurred dark backgrounds
+match the soft-texture rule), and nothing else in the pixels separates low-key portraits from sport.
+Two rules can point at one preset (people and the generic subject-on-soft rule both mean Portrait).
 
 EXIF rules follow common photography conventions and are **unverified**: none of the test photos
-carried camera settings (web downloads are stripped). They only fire on camera originals.
+carried camera settings (web downloads and exports are often stripped). They only fire on camera
+originals.
 
-Known limit: pixels can't tell birds from people. Without EXIF a bird batch reads as Portrait /
-bokeh (Wildlife when the subjects are tiny); a telephoto focal length in EXIF fixes that.
+Known limit: without a visible face, pixels can't tell birds from people, so a bird batch reads as
+Portrait / bokeh (Wildlife when the subjects are tiny); a telephoto focal length in EXIF fixes that.
 
 Exposure and scene metrics don't depend on the user's tuning; blur metrics do, so the thresholds
 assume default settings and the frontend only asks for batches analyzed with defaults. Calibrate on
@@ -30,6 +38,7 @@ real folders with `scripts/suggest_report.py`.
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 
+from app.analyzers.blur.analyzer import MIN_FACE_WIDTH
 from app.schemas import PhotoMetrics, PresetAlternative, PresetSuggestion
 
 # --- pixel indicator thresholds ---------------------------------------------------------------------
@@ -49,6 +58,8 @@ CONCERT_VIVID_LIGHT = 0.01
 # Sports: much of the frame is textured but soft (blurred crowds, panning streaks), and the top is
 # darker than the bottom (stands and crowds above a lit field or track).
 ACTION_SOFT_TEXTURE = 0.40
+# People: a face at least this share of the frame width (same cutoff as the blur face override).
+PEOPLE_FACE_WIDTH = MIN_FACE_WIDTH
 
 # --- EXIF indicator thresholds (photography conventions, unverified on real camera files) -------------
 TELEPHOTO_MM = 300.0  # 35mm-equivalent focal length
@@ -82,6 +93,7 @@ class Indicators:
     sky_top: bool = False
     concert_lights: bool = False
     action: bool = False
+    people: bool = False
     # EXIF
     telephoto: bool = False
     fast_shutter: bool = False
@@ -141,6 +153,7 @@ def indicators(photo: PhotoMetrics) -> Indicators:
         and _at_least(scene.get("vivid_light"), CONCERT_VIVID_LIGHT),
         action=_at_least(scene.get("soft_texture_share"), ACTION_SOFT_TEXTURE)
         and _below(blur.get("top_brightness_gain"), 0.0),
+        people=_at_least(scene.get("face_width"), PEOPLE_FACE_WIDTH),
         telephoto=_at_least(focal, TELEPHOTO_MM),
         fast_shutter=_at_most(exposure, FAST_SHUTTER_S),
         high_iso=_at_least(scene.get("exif_iso"), HIGH_ISO),
@@ -169,8 +182,10 @@ class Rule:
         return bool((self.pixel and self.pixel(i)) or (self.exif and self.exif(i)))
 
 
-# Priority order: most specific scene first, the generic "subject on a soft background" last.
+# Priority order: a clear face first (people shoots also match sports/concert pixel rules), then the
+# most specific scene, and the generic "subject on a soft background" last.
 RULES: list[Rule] = [
+    Rule("portrait_bokeh", lambda i: i.people, "show a clear face (people / portrait)"),
     Rule(
         "concert_events",
         lambda i: i.concert_lights,
@@ -238,22 +253,26 @@ def suggest_preset(photos: Sequence[PhotoMetrics]) -> PresetSuggestion | None:
     if total < MIN_BATCH:
         return None
     marks = [indicators(p) for p in photos]
-    counts = {rule.preset_id: sum(rule.matches(m) for m in marks) for rule in RULES}
+    # Counted per rule, not per preset: several rules can point at the same preset.
+    counts = [sum(rule.matches(m) for m in marks) for rule in RULES]
 
     def qualifies(n: int) -> bool:
         return n >= MIN_MATCHED and n / total >= MIN_SHARE
 
-    best = next((rule for rule in RULES if qualifies(counts[rule.preset_id])), None)
-    if best is None:
+    winner = next((i for i, n in enumerate(counts) if qualifies(n)), None)
+    if winner is None:
         return None
-    matched = counts[best.preset_id]
+    best, matched = RULES[winner], counts[winner]
+    # Other presets, each at the share of its best-matching rule.
+    best_by_preset: dict[str, int] = {}
+    for rule, n in zip(RULES, counts, strict=True):
+        if rule.preset_id != best.preset_id:
+            best_by_preset[rule.preset_id] = max(n, best_by_preset.get(rule.preset_id, 0))
     others = sorted(
         (
-            (rule.preset_id, n)
-            for rule in RULES
-            if rule is not best
-            and (n := counts[rule.preset_id]) >= ALTERNATIVE_MATCHED
-            and n / total >= ALTERNATIVE_SHARE
+            (pid, n)
+            for pid, n in best_by_preset.items()
+            if n >= ALTERNATIVE_MATCHED and n / total >= ALTERNATIVE_SHARE
         ),
         key=lambda item: -item[1],
     )

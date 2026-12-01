@@ -1,17 +1,19 @@
 import { useRef, useState } from 'react'
-import { Upload, X, ArrowUpRight, Layers, Loader2, AlertCircle } from 'lucide-react'
+import { Upload, X, ArrowUpRight, Images, Sparkles, AlertCircle, ChevronDown } from 'lucide-react'
 import {
   ACCEPTED_EXTENSIONS,
   ACCEPTED_TYPES,
   MAX_FILE_BYTES,
   formatSize,
   isAcceptedFile,
-  readResolution,
+  makeThumbnail,
+  mapPool,
   type Photo,
   type StagedFile,
 } from '../lib/photos'
 import { analysisFields, cullPhotos } from '../lib/api'
 import type { TuningValues } from '../lib/tuning'
+import { ProgressBar } from './ProgressBar'
 
 interface UploadViewProps {
   /** `overridesUsed` is the tuning the batch was analyzed with (empty = server defaults). */
@@ -20,66 +22,79 @@ interface UploadViewProps {
   overrides: TuningValues
 }
 
+interface Progress {
+  done: number
+  total: number
+}
+
+/** Full decodes run this many at a time: a 60 MP camera file is ~240 MB once decoded. */
+const PREPARE_CONCURRENCY = 3
+
+const plural = (n: number, word = 'photo') => `${n} ${word}${n !== 1 ? 's' : ''}`
+
 export function UploadView({ onAnalyzed, overrides }: UploadViewProps) {
   const [stagedFiles, setStagedFiles] = useState<StagedFile[]>([])
   const [isDragging, setIsDragging] = useState(false)
-  const [isUploading, setIsUploading] = useState(false)
+  const [preparing, setPreparing] = useState<Progress | null>(null)
+  const [analyzing, setAnalyzing] = useState<Progress | null>(null)
   const [error, setError] = useState<string | null>(null)
+  const [showSkipped, setShowSkipped] = useState(false)
   const inputRef = useRef<HTMLInputElement>(null)
 
+  const busy = preparing !== null || analyzing !== null
+
   const addFiles = async (fileList: FileList | File[]) => {
+    if (busy) return
     const files = Array.from(fileList)
     const accepted = files.filter(isAcceptedFile)
     const rejected = files.length - accepted.length
-    setError(rejected > 0 ? `${rejected} file${rejected !== 1 ? 's' : ''} skipped — only JPG and PNG are supported` : null)
+    setError(rejected > 0 ? `${plural(rejected, 'file')} skipped — only JPG and PNG are supported` : null)
+    if (accepted.length === 0) return
 
-    const staged = await Promise.all(
-      accepted.map(async (file): Promise<StagedFile> => {
-        const thumbnail = URL.createObjectURL(file)
-        const tooBig = file.size > MAX_FILE_BYTES
-        return {
-          id: crypto.randomUUID(),
-          file,
-          fileName: file.name,
-          size: formatSize(file.size),
-          thumbnail,
-          resolution: await readResolution(thumbnail),
-          status: tooBig ? 'error' : 'ready',
-          error: tooBig ? 'Larger than 25 MB' : undefined,
-        }
-      })
-    )
-    setStagedFiles((prev) => [...prev, ...staged])
+    setPreparing({ done: 0, total: accepted.length })
+    try {
+      const staged = await mapPool(
+        accepted,
+        PREPARE_CONCURRENCY,
+        async (file): Promise<StagedFile> => {
+          const base = { id: crypto.randomUUID(), file, fileName: file.name, size: formatSize(file.size) }
+          if (file.size > MAX_FILE_BYTES) {
+            return { ...base, thumbUrl: '', resolution: '—', status: 'error', error: 'Larger than 25 MB' }
+          }
+          try {
+            return { ...base, ...(await makeThumbnail(file)), status: 'ready' }
+          } catch {
+            return { ...base, thumbUrl: '', resolution: '—', status: 'error', error: 'Could not read image' }
+          }
+        },
+        (done, total) => setPreparing({ done, total })
+      )
+      setStagedFiles((prev) => [...prev, ...staged])
+    } finally {
+      setPreparing(null)
+    }
   }
 
-  const removeFile = (id: string) => {
-    setStagedFiles((prev) => {
-      const target = prev.find((f) => f.id === id)
-      if (target) URL.revokeObjectURL(target.thumbnail)
-      return prev.filter((f) => f.id !== id)
-    })
-  }
+  const revoke = (files: StagedFile[]) => files.forEach((f) => f.thumbUrl && URL.revokeObjectURL(f.thumbUrl))
 
   const clearAll = () => {
-    stagedFiles.forEach((f) => URL.revokeObjectURL(f.thumbnail))
+    revoke(stagedFiles)
     setStagedFiles([])
     setError(null)
   }
 
-  const importFiles = async () => {
-    const toUpload = stagedFiles.filter((f) => f.status !== 'error')
-    if (toUpload.length === 0 || isUploading) return
+  const analyze = async () => {
+    const toUpload = stagedFiles.filter((f) => f.status === 'ready')
+    if (toUpload.length === 0 || busy) return
 
-    setIsUploading(true)
     setError(null)
-    const uploadingIds = new Set(toUpload.map((f) => f.id))
-    setStagedFiles((prev) => prev.map((f) => (uploadingIds.has(f.id) ? { ...f, status: 'uploading' } : f)))
-
+    setAnalyzing({ done: 0, total: toUpload.length })
     const overridesUsed = overrides // the settings may change while the request is in flight
     try {
       const results = await cullPhotos(
         toUpload.map((f) => f.file),
-        overridesUsed
+        overridesUsed,
+        (done, total) => setAnalyzing({ done, total })
       )
       const today = new Date().toISOString().slice(0, 10)
       const analyzed: Photo[] = []
@@ -95,7 +110,7 @@ export function UploadView({ onAnalyzed, overrides }: UploadViewProps) {
           id: staged.id,
           fileName: staged.fileName,
           file: staged.file,
-          url: staged.thumbnail, // ownership of the object URL moves to the gallery
+          thumbUrl: staged.thumbUrl, // ownership of the object URL moves to the gallery
           resolution: staged.resolution,
           size: staged.size,
           ...analysisFields(result.analyses),
@@ -105,25 +120,24 @@ export function UploadView({ onAnalyzed, overrides }: UploadViewProps) {
       })
 
       // Keep only files that failed (plus any that were already invalid) in the staging list.
+      const uploadedIds = new Set(toUpload.map((f) => f.id))
       setStagedFiles((prev) =>
         prev
-          .filter((f) => !uploadingIds.has(f.id) || failed.has(f.id))
+          .filter((f) => !uploadedIds.has(f.id) || failed.has(f.id))
           .map((f) => (failed.has(f.id) ? { ...f, status: 'error', error: failed.get(f.id) } : f))
       )
-      if (failed.size > 0) {
-        setError(`${failed.size} file${failed.size !== 1 ? 's' : ''} could not be analyzed`)
-      }
+      if (failed.size > 0) setError(`${plural(failed.size, 'file')} could not be analyzed`)
       if (analyzed.length > 0) onAnalyzed(analyzed, overridesUsed)
     } catch (e) {
-      setError(e instanceof Error ? e.message : 'Upload failed')
-      setStagedFiles((prev) => prev.map((f) => (uploadingIds.has(f.id) ? { ...f, status: 'ready' } : f)))
+      setError(e instanceof Error ? e.message : 'Analysis failed')
     } finally {
-      setIsUploading(false)
+      setAnalyzing(null)
     }
   }
 
-  const readyCount = stagedFiles.filter((f) => f.status !== 'error').length
-  const totalBytes = stagedFiles.reduce((acc, f) => acc + f.file.size, 0)
+  const ready = stagedFiles.filter((f) => f.status === 'ready')
+  const skipped = stagedFiles.filter((f) => f.status === 'error')
+  const readyBytes = ready.reduce((acc, f) => acc + f.file.size, 0)
 
   return (
     <div className="space-y-10">
@@ -160,8 +174,8 @@ export function UploadView({ onAnalyzed, overrides }: UploadViewProps) {
 
       {/* Drag & Drop Zone */}
       <div
-        onClick={() => inputRef.current?.click()}
-        onDragEnter={(e) => { e.preventDefault(); setIsDragging(true) }}
+        onClick={() => !busy && inputRef.current?.click()}
+        onDragEnter={(e) => { e.preventDefault(); if (!busy) setIsDragging(true) }}
         onDragLeave={(e) => { e.preventDefault(); setIsDragging(false) }}
         onDragOver={(e) => e.preventDefault()}
         onDrop={(e) => {
@@ -169,8 +183,10 @@ export function UploadView({ onAnalyzed, overrides }: UploadViewProps) {
           setIsDragging(false)
           if (e.dataTransfer.files.length > 0) addFiles(e.dataTransfer.files)
         }}
+        aria-disabled={busy}
         className={`
-          relative group rounded-2xl border transition-all duration-500 cursor-pointer overflow-hidden
+          relative group rounded-2xl border transition-all duration-500 overflow-hidden
+          ${busy ? 'opacity-50 cursor-not-allowed' : 'cursor-pointer'}
           ${isDragging
             ? 'border-violet-400/40 bg-violet-500/[0.06] scale-[1.005]'
             : 'border-white/[0.06] bg-white/[0.02] hover:border-white/[0.1] hover:bg-white/[0.03]'
@@ -231,111 +247,69 @@ export function UploadView({ onAnalyzed, overrides }: UploadViewProps) {
         <div className="flex items-center gap-3 px-4 py-3 rounded-xl border border-red-400/20 bg-red-500/[0.06] text-red-300 text-[13px]">
           <AlertCircle className="w-4 h-4 flex-shrink-0" strokeWidth={1.5} />
           <span className="flex-1">{error}</span>
-          <button onClick={() => setError(null)} className="p-1 rounded hover:bg-red-500/10 cursor-pointer">
+          <button onClick={() => setError(null)} aria-label="Dismiss error" className="p-1 rounded hover:bg-red-500/10 cursor-pointer">
             <X className="w-3.5 h-3.5" strokeWidth={1.5} />
           </button>
         </div>
       )}
 
-      {/* Staged Files */}
-      {stagedFiles.length > 0 && (
-        <div className="space-y-5">
-          <div className="flex items-center justify-between">
-            <div className="flex items-center gap-3">
-              <Layers className="w-4 h-4 text-neutral-500" strokeWidth={1.5} />
-              <h2 className="text-sm font-semibold text-neutral-300 tracking-wide">
-                Staged
-              </h2>
-              <span className="font-mono text-[11px] text-neutral-600 bg-white/[0.03] border border-white/[0.05] px-2 py-0.5 rounded-full">
-                {stagedFiles.length}
-              </span>
-            </div>
-            <div className="flex items-center gap-4">
-              <p className="text-[11px] font-mono text-neutral-600">
-                {formatSize(totalBytes)} total
-              </p>
+      {/* Batch summary, progress and the Analyze action */}
+      {(preparing || stagedFiles.length > 0) && (
+        <div className="rounded-2xl border border-white/[0.06] bg-white/[0.02] p-6 space-y-6">
+          {preparing ? (
+            <ProgressBar label="Preparing photos…" done={preparing.done} total={preparing.total} />
+          ) : analyzing ? (
+            <ProgressBar label="Analyzing photos…" done={analyzing.done} total={analyzing.total} />
+          ) : (
+            <div className="flex flex-wrap items-center gap-4">
+              <div className="flex items-center justify-center w-11 h-11 rounded-xl border border-white/[0.06] bg-white/[0.03]">
+                <Images className="w-5 h-5 text-neutral-400" strokeWidth={1.5} />
+              </div>
+              <div className="flex-1 min-w-0">
+                <p className="text-base font-semibold text-white">{plural(ready.length)} ready</p>
+                <p className="text-[11px] font-mono text-neutral-600">{formatSize(readyBytes)} total</p>
+              </div>
               <button
                 onClick={clearAll}
-                disabled={isUploading}
-                className="text-[11px] font-mono text-neutral-600 hover:text-red-400 transition-colors cursor-pointer tracking-wide uppercase disabled:opacity-40 disabled:cursor-not-allowed"
+                className="text-[11px] font-mono text-neutral-600 hover:text-red-400 transition-colors cursor-pointer tracking-wide uppercase"
               >
                 Clear all
               </button>
-              <button
-                onClick={importFiles}
-                disabled={readyCount === 0 || isUploading}
-                className="px-6 py-2.5 rounded-full bg-white text-black text-[13px] font-semibold transition-all duration-300 hover:scale-105 hover:shadow-[0_0_30px_rgba(255,255,255,0.1)] cursor-pointer flex items-center gap-2 disabled:opacity-40 disabled:cursor-not-allowed disabled:hover:scale-100"
-              >
-                {isUploading ? (
-                  <>
-                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                    Analyzing…
-                  </>
-                ) : (
-                  <>
-                    Import {readyCount} file{readyCount !== 1 && 's'}
-                    <ArrowUpRight className="w-3.5 h-3.5" />
-                  </>
-                )}
-              </button>
             </div>
-          </div>
+          )}
 
-          <div className="grid gap-2">
-            {stagedFiles.map((file) => (
-              <div
-                key={file.id}
-                className="flex items-center gap-4 p-3 rounded-xl border border-white/[0.04] bg-white/[0.015] hover:bg-white/[0.025] hover:border-white/[0.08] transition-all duration-300 group"
+          {!preparing && (
+            <button
+              onClick={analyze}
+              disabled={ready.length === 0 || busy}
+              className="w-full flex items-center justify-center gap-2.5 px-8 py-4 rounded-2xl text-base font-semibold text-black bg-gradient-to-r from-violet-400 to-fuchsia-400 hover:from-violet-300 hover:to-fuchsia-300 shadow-lg shadow-violet-500/25 hover:shadow-violet-500/40 transition-all duration-300 cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed disabled:shadow-none"
+            >
+              <Sparkles className={`w-5 h-5 ${analyzing ? 'animate-pulse' : ''}`} strokeWidth={1.75} />
+              {analyzing ? 'Analyzing…' : `Analyze ${plural(ready.length)}`}
+            </button>
+          )}
+
+          {skipped.length > 0 && !preparing && (
+            <div className="space-y-2">
+              <button
+                onClick={() => setShowSkipped((s) => !s)}
+                className="flex items-center gap-1.5 text-[11px] font-mono text-red-400/80 hover:text-red-300 cursor-pointer"
               >
-                <div className="relative w-11 h-11 rounded-lg overflow-hidden flex-shrink-0 border border-white/[0.06]">
-                  <img
-                    src={file.thumbnail}
-                    alt={file.fileName}
-                    className="w-full h-full object-cover"
-                  />
-                </div>
-
-                <div className="flex-1 min-w-0">
-                  <p className="text-[13px] font-medium text-neutral-200 truncate">
-                    {file.fileName}
-                  </p>
-                  <p className="text-[11px] font-mono text-neutral-600">
-                    {file.size} · {file.resolution}
-                  </p>
-                </div>
-
-                <div className="flex-shrink-0 flex items-center gap-3">
-                  {file.status === 'ready' && (
-                    <div className="flex items-center gap-2">
-                      <div className="h-[3px] w-16 rounded-full bg-white/[0.06] overflow-hidden">
-                        <div className="h-full w-full bg-gradient-to-r from-violet-400 to-fuchsia-400 rounded-full" />
-                      </div>
-                      <span className="text-[10px] font-mono text-emerald-400/80">READY</span>
-                    </div>
-                  )}
-                  {file.status === 'uploading' && (
-                    <div className="flex items-center gap-2 text-violet-300">
-                      <Loader2 className="w-3.5 h-3.5 animate-spin" strokeWidth={1.5} />
-                      <span className="text-[10px] font-mono">ANALYZING</span>
-                    </div>
-                  )}
-                  {file.status === 'error' && (
-                    <span className="text-[10px] font-mono text-red-400/80 uppercase" title={file.error}>
-                      {file.error ?? 'Error'}
-                    </span>
-                  )}
-                </div>
-
-                <button
-                  onClick={() => removeFile(file.id)}
-                  disabled={file.status === 'uploading'}
-                  className="p-1.5 rounded-lg text-neutral-700 hover:text-red-400 hover:bg-red-500/[0.06] transition-all duration-200 opacity-0 group-hover:opacity-100 cursor-pointer disabled:hidden"
-                >
-                  <X className="w-4 h-4" strokeWidth={1.5} />
-                </button>
-              </div>
-            ))}
-          </div>
+                <ChevronDown className={`w-3 h-3 transition-transform ${showSkipped ? 'rotate-180' : ''}`} strokeWidth={1.5} />
+                {plural(skipped.length, 'file')} skipped
+              </button>
+              {showSkipped && (
+                <ul className="space-y-1 pl-4">
+                  {skipped.map((f) => (
+                    <li key={f.id} className="flex gap-3 text-[11px] font-mono">
+                      <span className="text-neutral-400 truncate">{f.fileName}</span>
+                      <span className="text-red-400/80 flex-shrink-0">{f.error ?? 'Error'}</span>
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </div>
+          )}
         </div>
       )}
     </div>

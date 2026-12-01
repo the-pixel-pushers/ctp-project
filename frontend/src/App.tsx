@@ -3,6 +3,7 @@ import { Aperture, Upload, Images, Sparkles, AlertCircle, X } from 'lucide-react
 import { UploadView } from './components/UploadView'
 import { GalleryView } from './components/GalleryView'
 import { TuningPanel } from './components/TuningPanel'
+import { ProgressBar } from './components/ProgressBar'
 import { PresetSuggestionBanner, type SuggestionState } from './components/PresetSuggestionBanner'
 import { analysisFields, cullPhotos, suggestPreset, type AnalysisFields } from './lib/api'
 import type { Photo } from './lib/photos'
@@ -25,6 +26,7 @@ function App() {
   const [photos, setPhotos] = useState<Photo[]>([])
   const tuning = useTuning()
   const [isReanalyzing, setIsReanalyzing] = useState(false)
+  const [reanalyzeProgress, setReanalyzeProgress] = useState({ done: 0, total: 0 })
   const [reanalyzeError, setReanalyzeError] = useState<string | null>(null)
   const [suggestion, setSuggestion] = useState<SuggestionState | null>(null)
   const [undoSnapshot, setUndoSnapshot] = useState<UndoSnapshot | null>(null)
@@ -63,7 +65,8 @@ function App() {
     try {
       const results = await cullPhotos(
         targets.map((p) => p.file),
-        overrides
+        overrides,
+        (done, total) => setReanalyzeProgress({ done, total })
       )
       const updates = new Map<string, AnalysisFields>()
       let failed = 0
@@ -196,6 +199,12 @@ function App() {
             onReanalyze={() => reanalyze()}
             suggestedPresetId={suggestion?.kind === 'offer' ? suggestion.suggestion.preset_id : null}
           />
+
+          {isReanalyzing && (
+            <div className="mb-6">
+              <ProgressBar label="Re-analyzing photos…" done={reanalyzeProgress.done} total={reanalyzeProgress.total} />
+            </div>
+          )}
 
           {suggestion && (
             <PresetSuggestionBanner

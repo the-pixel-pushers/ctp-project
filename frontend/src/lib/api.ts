@@ -1,4 +1,4 @@
-import type { Photo, QualityIssue } from './photos'
+import { mapPool, type Photo, type QualityIssue } from './photos'
 import type { TuningValues } from './tuning'
 
 // In dev, Vite proxies /api to the FastAPI backend (see vite.config.ts).
@@ -49,16 +49,39 @@ async function postBatch(files: File[], overrides: TuningValues): Promise<ImageR
 }
 
 /**
- * Send files to the backend for analysis. Results come back in the same order as `files`
- * (the backend preserves order), chunked to respect the per-batch limit. `overrides` are the
- * user's tuned analyzer settings (only values that differ from the server defaults).
+ * Files per request. Small chunks let the progress bar move steadily; two requests in flight keep
+ * the backend's worker pool busy while the next chunk uploads.
  */
-export async function cullPhotos(files: File[], overrides: TuningValues = {}): Promise<ImageResult[]> {
-  const results: ImageResult[] = []
-  for (let i = 0; i < files.length; i += MAX_FILES_PER_BATCH) {
-    results.push(...(await postBatch(files.slice(i, i + MAX_FILES_PER_BATCH), overrides)))
-  }
-  return results
+const CHUNK_SIZE = Math.min(8, MAX_FILES_PER_BATCH)
+const CHUNKS_IN_FLIGHT = 2
+
+/**
+ * Send files to the backend for analysis. Results come back in the same order as `files`.
+ * `overrides` are the user's tuned analyzer settings (only values that differ from the server
+ * defaults). `onProgress` is called with the number of files analyzed so far.
+ */
+export async function cullPhotos(
+  files: File[],
+  overrides: TuningValues = {},
+  onProgress?: (done: number, total: number) => void
+): Promise<ImageResult[]> {
+  const chunks: File[][] = []
+  for (let i = 0; i < files.length; i += CHUNK_SIZE) chunks.push(files.slice(i, i + CHUNK_SIZE))
+  let done = 0
+  let failed = false // a chunk still in flight after a failure must not revive the caller's progress UI
+  onProgress?.(0, files.length)
+  const perChunk = await mapPool(chunks, CHUNKS_IN_FLIGHT, async (chunk) => {
+    try {
+      const results = await postBatch(chunk, overrides)
+      done += chunk.length
+      if (!failed) onProgress?.(done, files.length)
+      return results
+    } catch (e) {
+      failed = true
+      throw e
+    }
+  })
+  return perChunk.flat()
 }
 
 export interface PresetSuggestion {

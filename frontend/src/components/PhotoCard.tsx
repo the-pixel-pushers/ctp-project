@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { memo, useState } from 'react'
 import { Check, Download, Heart, Trash2 } from 'lucide-react'
 import { ISSUE_META, type Photo } from '../lib/photos'
 
@@ -7,14 +7,15 @@ interface PhotoCardProps {
   selected: boolean
   /** True when at least one photo is selected — checkboxes stay visible. */
   selectionMode: boolean
+  /** Callbacks take the photo id so the parent can pass stable functions (cards are memoized). */
   onToggleSelect: (id: string, shiftKey: boolean) => void
   onToggleLike: (id: string) => void
   onDiscard: (id: string) => void
   onDownload: (id: string) => void
-  compact?: boolean
 }
 
-export function PhotoCard({
+// Memoized: with hundreds of cards, liking or selecting one photo must not re-render the rest.
+export const PhotoCard = memo(function PhotoCard({
   photo,
   selected,
   selectionMode,
@@ -22,7 +23,6 @@ export function PhotoCard({
   onToggleLike,
   onDiscard,
   onDownload,
-  compact = false,
 }: PhotoCardProps) {
   const [isHovered, setIsHovered] = useState(false)
   const hasIssues = photo.issues.length > 0
@@ -30,7 +30,9 @@ export function PhotoCard({
 
   return (
     <div
-      className={`group relative overflow-hidden transition-all duration-300 cursor-pointer rounded-xl select-none ${
+      // Off-screen cards skip layout and paint entirely.
+      style={{ contentVisibility: 'auto', containIntrinsicSize: 'auto 240px' }}
+      className={`group relative overflow-hidden transition-shadow duration-300 cursor-pointer rounded-xl select-none ${
         selected
           ? 'ring-2 ring-violet-400 ring-offset-2 ring-offset-[#0a0a0a]'
           : hasIssues ? 'ring-1 ring-white/[0.04]' : ''
@@ -41,12 +43,14 @@ export function PhotoCard({
       onDoubleClick={(e) => { e.preventDefault(); onToggleLike(photo.id) }}
     >
       {/* Image */}
-      <div className={`relative overflow-hidden ${compact ? 'aspect-square' : 'aspect-[3/2]'}`}>
+      <div className="relative overflow-hidden aspect-[3/2]">
         <img
-          src={photo.url}
+          src={photo.thumbUrl}
           alt={photo.fileName}
+          loading="lazy"
+          decoding="async"
           draggable={false}
-          className={`w-full h-full object-cover transition-all duration-700 ease-out ${
+          className={`w-full h-full object-cover transition-transform duration-300 ease-out ${
             isHovered ? 'scale-[1.08]' : 'scale-100'
           } ${selected ? 'scale-[0.97]' : ''}`}
         />
@@ -57,7 +61,7 @@ export function PhotoCard({
         {/* Hover / selected overlay */}
         <div
           className={`absolute inset-0 transition-opacity duration-300 ${
-            selected ? 'bg-violet-500/15 opacity-100' : 'bg-black/30 backdrop-blur-[1px]'
+            selected ? 'bg-violet-500/15 opacity-100' : 'bg-black/30'
           } ${selected || isHovered ? 'opacity-100' : 'opacity-0'}`}
         />
 
@@ -69,7 +73,7 @@ export function PhotoCard({
               return (
                 <span
                   key={issue}
-                  className={`inline-flex items-center gap-1 text-[9px] font-mono font-semibold uppercase tracking-[0.12em] px-2 py-0.5 rounded-full backdrop-blur-md border ${meta.bgColor} ${meta.color} ${meta.borderColor}`}
+                  className={`inline-flex items-center gap-1 text-[9px] font-mono font-semibold uppercase tracking-[0.12em] px-2 py-0.5 rounded-full border ${meta.bgColor} ${meta.color} ${meta.borderColor}`}
                 >
                   <span className="text-[8px]">{meta.icon}</span>
                   {meta.label}
@@ -77,7 +81,7 @@ export function PhotoCard({
               )
             })
           ) : (
-            <span className="inline-flex items-center gap-1 text-[9px] font-mono font-semibold uppercase tracking-[0.12em] px-2 py-0.5 rounded-full backdrop-blur-md border bg-emerald-400/[0.08] text-emerald-300 border-emerald-400/20">
+            <span className="inline-flex items-center gap-1 text-[9px] font-mono font-semibold uppercase tracking-[0.12em] px-2 py-0.5 rounded-full border bg-emerald-400/[0.08] text-emerald-300 border-emerald-400/20">
               ✓ Sharp
             </span>
           )}
@@ -93,14 +97,14 @@ export function PhotoCard({
             <button
               title="Download original"
               onClick={(e) => { e.stopPropagation(); onDownload(photo.id) }}
-              className="p-2 rounded-full backdrop-blur-md transition-all duration-200 cursor-pointer border bg-black/30 text-white/70 border-white/[0.08] hover:bg-black/50 hover:text-white"
+              className="p-2 rounded-full transition-all duration-200 cursor-pointer border bg-black/50 text-white/70 border-white/[0.08] hover:bg-black/50 hover:text-white"
             >
               <Download className="w-3.5 h-3.5" strokeWidth={1.5} />
             </button>
             <button
               title="Delete"
               onClick={(e) => { e.stopPropagation(); onDiscard(photo.id) }}
-              className="p-2 rounded-full backdrop-blur-md transition-all duration-200 cursor-pointer border bg-black/30 text-white/70 border-white/[0.08] hover:bg-red-500/20 hover:text-red-300 hover:border-red-400/20"
+              className="p-2 rounded-full transition-all duration-200 cursor-pointer border bg-black/50 text-white/70 border-white/[0.08] hover:bg-red-500/20 hover:text-red-300 hover:border-red-400/20"
             >
               <Trash2 className="w-3.5 h-3.5" strokeWidth={1.5} />
             </button>
@@ -123,10 +127,10 @@ export function PhotoCard({
         <button
           title={photo.liked ? 'Unlike' : 'Like (or double-click)'}
           onClick={(e) => { e.stopPropagation(); onToggleLike(photo.id) }}
-          className={`absolute bottom-2.5 right-2.5 z-30 p-2 rounded-full backdrop-blur-md transition-all duration-200 cursor-pointer border ${
+          className={`absolute bottom-2.5 right-2.5 z-30 p-2 rounded-full transition-all duration-200 cursor-pointer border ${
             photo.liked
               ? 'bg-rose-500/20 text-rose-300 border-rose-400/20 opacity-100'
-              : `bg-black/30 text-white/70 border-white/[0.08] hover:bg-black/50 hover:text-white ${isHovered ? 'opacity-100' : 'opacity-0'}`
+              : `bg-black/50 text-white/70 border-white/[0.08] hover:bg-black/50 hover:text-white ${isHovered ? 'opacity-100' : 'opacity-0'}`
           }`}
         >
           <Heart className={`w-3.5 h-3.5 ${photo.liked ? 'fill-rose-300' : ''}`} strokeWidth={1.5} />
@@ -139,7 +143,7 @@ export function PhotoCard({
           }`}
         >
           <span className="text-[11px] font-medium text-white/80 truncate">{photo.fileName}</span>
-          <span className="text-[9px] font-mono text-white/50 bg-black/40 backdrop-blur-md border border-white/[0.06] px-2 py-0.5 rounded ml-2 flex-shrink-0">
+          <span className="text-[9px] font-mono text-white/50 bg-black/60 border border-white/[0.06] px-2 py-0.5 rounded ml-2 flex-shrink-0">
             {photo.resolution}
           </span>
         </div>
@@ -153,4 +157,4 @@ export function PhotoCard({
       </div>
     </div>
   )
-}
+})
