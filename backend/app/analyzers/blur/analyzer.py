@@ -32,12 +32,29 @@ from app.analyzers.blur.settings import BlurSettings
 from app.imaging import PreparedImage
 
 MIN_FACE_WIDTH = 0.05  # faces narrower than this share of the frame are background people/false hits
+# Dark-face rescue. Laplacian variance grows with contrast squared, so a sharp face that is dark
+# (deep skin tones, low-key light) can read below `face_sharpness`. Such a face is still in focus
+# when, contrast-stretched to the full range, it shows strong detail *and* crisp edges. Calibrated:
+# labeled out-of-focus faces (Test_photos/bokeh/portrait_blur) stretch to at most 66, and two
+# missed-focus runway faces to 63 and 105 (re-blur 0.32 and 0.41); sharp dark runway faces that
+# read 6-10 raw stretch to 110-520 with re-blur 0.54-0.80.
+MIN_FACE_DETAIL = 100.0
+MIN_FACE_REBLUR = 0.5
 MIN_TILE_PX = 8  # below this a tile has too few pixels for a meaningful variance
 BACKGROUND_FLOOR = 1.0  # avoids dividing by ~0 when the background is perfectly smooth
 
 
 def laplacian_variance(gray: np.ndarray) -> float:
     return float(cv2.Laplacian(gray, cv2.CV_64F).var())
+
+
+def stretched_detail(gray: np.ndarray) -> float:
+    """Laplacian variance after stretching the 2nd-98th percentile range to 0-255, so detail is
+    measured independently of how dark or low-contrast the region is."""
+    g = gray.astype(np.float64)
+    lo, hi = np.percentile(g, [2, 98])
+    stretched = np.clip((g - lo) * (255.0 / max(hi - lo, 1.0)), 0, 255)
+    return float(cv2.Laplacian(stretched, cv2.CV_64F).var())
 
 
 def normalize_score(variance: float, threshold: float) -> float:
@@ -210,14 +227,19 @@ class BlurAnalyzer(Analyzer):
         face = next((f for f in image.faces if f.width >= MIN_FACE_WIDTH * width), None)
         if face is None:
             return result
-        gray = image.gray[face.y : face.y + face.height, face.x : face.x + face.width]
-        if self.settings.denoise:
-            gray = cv2.GaussianBlur(gray, (3, 3), 0)
+        raw_gray = image.gray[face.y : face.y + face.height, face.x : face.x + face.width]
+        gray = cv2.GaussianBlur(raw_gray, (3, 3), 0) if self.settings.denoise else raw_gray
         face_sharpness = laplacian_variance(gray)
         metrics = {**result.metrics, "face_sharpness": round(face_sharpness, 2)}
         score = normalize_score(face_sharpness, cutoff)
         if face_sharpness < cutoff:
-            return AnalysisResult(flag="BLURRY", score=score, metrics=metrics)
+            detail = stretched_detail(gray)
+            rb = reblur_sharpness(raw_gray)
+            metrics |= {"face_detail": round(detail, 1), "face_reblur": round(rb, 4)}
+            if detail < MIN_FACE_DETAIL or rb < MIN_FACE_REBLUR:
+                return AnalysisResult(flag="BLURRY", score=score, metrics=metrics)
+            # Dark but in focus: judged like a face that passed, scored on the stretched detail.
+            score = normalize_score(detail, MIN_FACE_DETAIL)
         if result.flag == "BLURRY":
             return AnalysisResult(flag="SHALLOW_FOCUS", score=score, metrics=metrics)
         return AnalysisResult(flag=result.flag, score=result.score, metrics=metrics)

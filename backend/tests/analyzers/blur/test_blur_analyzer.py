@@ -4,6 +4,8 @@ import pytest
 
 from app.analyzers.blur import BlurAnalyzer, BlurSettings
 from app.analyzers.blur.analyzer import (
+    MIN_FACE_DETAIL,
+    MIN_FACE_REBLUR,
     grid_shape,
     largest_cluster,
     normalize_score,
@@ -437,6 +439,32 @@ def test_soft_face_makes_sharp_frame_blurry():
     result = analyzer.analyze(with_face(img, FACE_BOX))
     assert result.flag == "BLURRY"
     assert result.score < 0.5
+
+
+def dim(img, gain=0.05, floor=10):
+    """Same picture at a fraction of the contrast: a dark face in low-key light."""
+    return (img.astype(np.float64) * gain + floor).astype(np.uint8)
+
+
+def test_dark_sharp_face_is_not_blurry():
+    # Contrast so low the raw face variance is under the cutoff, though the detail is all there.
+    img = sharp_image()
+    img[200:400, 300:500] = dim(sharp_image(200, 200))
+    analyzer = BlurAnalyzer(BlurSettings(face_sharpness=10))
+    result = analyzer.analyze(with_face(img, FACE_BOX))
+    assert result.metrics["face_sharpness"] < 10  # the raw measure alone would say BLURRY
+    assert result.metrics["face_detail"] >= MIN_FACE_DETAIL
+    assert result.flag != "BLURRY"
+    assert result.score >= 0.5
+
+
+def test_dark_soft_face_stays_blurry():
+    img = sharp_image()
+    img[200:400, 300:500] = dim(soft_background(200, 200), gain=0.3)
+    analyzer = BlurAnalyzer(BlurSettings(face_sharpness=10))
+    result = analyzer.analyze(with_face(img, FACE_BOX))
+    assert result.flag == "BLURRY"
+    assert result.metrics["face_detail"] < MIN_FACE_DETAIL or result.metrics["face_reblur"] < MIN_FACE_REBLUR
 
 
 def test_no_face_or_tiny_face_keeps_tile_verdict():
