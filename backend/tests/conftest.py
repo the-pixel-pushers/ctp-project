@@ -78,3 +78,25 @@ def encode(img: np.ndarray, ext: str) -> bytes:
 def client():
     with TestClient(create_app()) as c:
         yield c
+
+
+def runway_image(face_value: int, room_value: int = 20, width: int = 400, height: int = 300) -> np.ndarray:
+    """Dark venue with a spot-lit face: a uniform `room_value` frame (deep shadows crushed to black on
+    the left third) and a `face_value` square at `RUNWAY_FACE` (x, y, w, h)."""
+    img = np.full((height, width, 3), room_value, dtype=np.uint8)
+    img[:, : width // 3] = 0
+    x, y, w, h = RUNWAY_FACE
+    img[y : y + h, x : x + w] = face_value
+    return img
+
+
+RUNWAY_FACE = (200, 100, 60, 60)  # 15% of a 400 px frame
+
+
+def with_runway_face(img: np.ndarray, box: tuple[int, int, int, int] | None = RUNWAY_FACE):
+    """PreparedImage whose detected faces are fixed, as the blur tests do."""
+    from app.imaging import Face, PreparedImage
+
+    image = PreparedImage(img)
+    image.__dict__["faces"] = [Face(*box, score=0.9)] if box else []
+    return image

@@ -1,6 +1,11 @@
-import { memo, useState } from 'react'
+import { memo, useEffect, useRef, useState, type PointerEvent } from 'react'
 import { Check, Download, Heart, Trash2 } from 'lucide-react'
 import { ISSUE_META, type Photo } from '../lib/photos'
+
+/** How long a press must last before it opens the preview instead of selecting. */
+const HOLD_MS = 400
+/** Moving further than this (px) during a press counts as a scroll/drag, not a hold. */
+const HOLD_SLOP = 8
 
 interface PhotoCardProps {
   photo: Photo
@@ -12,6 +17,8 @@ interface PhotoCardProps {
   onToggleLike: (id: string) => void
   onDiscard: (id: string) => void
   onDownload: (id: string) => void
+  /** Press-and-hold: show this photo full size until the pointer is released. */
+  onPeek: (id: string) => void
 }
 
 // Memoized: with hundreds of cards, liking or selecting one photo must not re-render the rest.
@@ -23,23 +30,67 @@ export const PhotoCard = memo(function PhotoCard({
   onToggleLike,
   onDiscard,
   onDownload,
+  onPeek,
 }: PhotoCardProps) {
   const [isHovered, setIsHovered] = useState(false)
   const hasIssues = photo.issues.length > 0
   const showCheckbox = selected || selectionMode || isHovered
 
+  /* ---------------- Press and hold to preview ---------------- */
+
+  const holdTimer = useRef<number | null>(null)
+  const holdStart = useRef<{ x: number; y: number } | null>(null)
+  // Set once a hold opened the preview, so the click fired on release doesn't toggle selection.
+  const held = useRef(false)
+
+  const cancelHold = () => {
+    if (holdTimer.current !== null) window.clearTimeout(holdTimer.current)
+    holdTimer.current = null
+    holdStart.current = null
+  }
+
+  useEffect(() => cancelHold, [])
+
+  const onPointerDown = (e: PointerEvent<HTMLDivElement>) => {
+    held.current = false
+    // Buttons on the card (select, like, download, delete) keep their own behaviour.
+    if (e.button !== 0 || (e.target as Element).closest('button')) return
+    cancelHold()
+    holdStart.current = { x: e.clientX, y: e.clientY }
+    holdTimer.current = window.setTimeout(() => {
+      holdTimer.current = null
+      held.current = true
+      onPeek(photo.id)
+    }, HOLD_MS)
+  }
+
+  const onPointerMove = (e: PointerEvent<HTMLDivElement>) => {
+    const start = holdStart.current
+    if (start && Math.hypot(e.clientX - start.x, e.clientY - start.y) > HOLD_SLOP) cancelHold()
+  }
+
   return (
     <div
       // Off-screen cards skip layout and paint entirely.
       style={{ contentVisibility: 'auto', containIntrinsicSize: 'auto 240px' }}
-      className={`group relative overflow-hidden transition-shadow duration-300 cursor-pointer rounded-xl select-none ${
+      className={`group relative overflow-hidden transition-shadow duration-300 cursor-pointer rounded-xl select-none [-webkit-touch-callout:none] ${
         selected
           ? 'ring-2 ring-violet-400 ring-offset-2 ring-offset-[#0a0a0a]'
           : hasIssues ? 'ring-1 ring-white/[0.04]' : ''
       }`}
       onMouseEnter={() => setIsHovered(true)}
       onMouseLeave={() => setIsHovered(false)}
-      onClick={(e) => onToggleSelect(photo.id, e.shiftKey)}
+      onPointerDown={onPointerDown}
+      onPointerMove={onPointerMove}
+      onPointerUp={cancelHold}
+      onPointerLeave={cancelHold}
+      onPointerCancel={cancelHold}
+      // Long-press on touch would otherwise open the browser's image menu.
+      onContextMenu={(e) => { if (holdStart.current || held.current) e.preventDefault() }}
+      onClick={(e) => {
+        if (held.current) { held.current = false; return }
+        onToggleSelect(photo.id, e.shiftKey)
+      }}
       onDoubleClick={(e) => { e.preventDefault(); onToggleLike(photo.id) }}
     >
       {/* Image */}

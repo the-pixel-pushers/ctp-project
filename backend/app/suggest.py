@@ -38,7 +38,7 @@ real folders with `scripts/suggest_report.py`.
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 
-from app.analyzers.blur.analyzer import MIN_FACE_WIDTH
+from app.imaging import MIN_FACE_WIDTH
 from app.schemas import PhotoMetrics, PresetAlternative, PresetSuggestion
 
 # --- pixel indicator thresholds ---------------------------------------------------------------------

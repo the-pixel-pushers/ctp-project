@@ -12,11 +12,12 @@ import {
   Upload,
   Download,
   CheckSquare,
+  Square,
   X,
   Loader2,
   LayoutGrid,
 } from 'lucide-react'
-import type { Photo } from '../lib/photos'
+import { ISSUE_META, type Photo } from '../lib/photos'
 import { downloadPhotos } from '../lib/download'
 import { PhotoCard } from './PhotoCard'
 
@@ -63,6 +64,8 @@ export function GalleryView({ photos, setPhotos, onGoToUpload }: GalleryViewProp
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set())
   const [pendingDelete, setPendingDelete] = useState<PendingDelete | null>(null)
   const [isDownloading, setIsDownloading] = useState(false)
+  // Press-and-hold preview: the photo shown and an object URL of its original file.
+  const [peek, setPeek] = useState<{ id: string; url: string; loaded: boolean } | null>(null)
 
   // Latest values for the stable card callbacks below (cards are memoized).
   const photosRef = useRef(photos)
@@ -182,18 +185,56 @@ export function GalleryView({ photos, setPhotos, onGoToUpload }: GalleryViewProp
   const selectMany = (ids: string[]) => setSelectedIds((prev) => new Set([...prev, ...ids]))
   const clearSelection = () => setSelectedIds(new Set())
 
-  // Esc cancels a pending delete, otherwise clears the selection.
+  const allSelectedLiked = selectionMode && selectedPhotos.every((p) => p.liked)
+  const allVisibleSelected = filtered.length > 0 && filtered.every((p) => selectedIds.has(p.id))
+
+  /* ---------------- Press-and-hold preview ---------------- */
+
+  // Thumbnails are only ~480px, so the preview also decodes the original, shown over the thumbnail once loaded.
+  const openPeek = useCallback((id: string) => {
+    const photo = photosRef.current.find((p) => p.id === id)
+    if (!photo) return
+    const url = URL.createObjectURL(photo.file)
+    setPeek((prev) => {
+      if (prev) URL.revokeObjectURL(prev.url)
+      return { id, url, loaded: false }
+    })
+  }, [])
+
+  const closePeek = useCallback(() => {
+    setPeek((prev) => {
+      if (prev) URL.revokeObjectURL(prev.url)
+      return null
+    })
+  }, [])
+
+  const peekPhoto = peek ? photos.find((p) => p.id === peek.id) : undefined
+  const peekOpen = peek !== null
+
+  // The preview lasts while the pointer is held: releasing it anywhere closes it.
+  useEffect(() => {
+    if (!peekOpen) return
+    window.addEventListener('pointerup', closePeek)
+    window.addEventListener('pointercancel', closePeek)
+    window.addEventListener('blur', closePeek)
+    return () => {
+      window.removeEventListener('pointerup', closePeek)
+      window.removeEventListener('pointercancel', closePeek)
+      window.removeEventListener('blur', closePeek)
+    }
+  }, [peekOpen, closePeek])
+
+  // Esc closes the preview, then cancels a pending delete, otherwise clears the selection.
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (e.key !== 'Escape') return
-      if (pendingDelete) setPendingDelete(null)
+      if (peekOpen) closePeek()
+      else if (pendingDelete) setPendingDelete(null)
       else setSelectedIds(new Set())
     }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
-  }, [pendingDelete])
-
-  const allSelectedLiked = selectionMode && selectedPhotos.every((p) => p.liked)
+  }, [pendingDelete, peekOpen, closePeek])
 
   /* ---------------- Toolbar ---------------- */
 
@@ -219,7 +260,7 @@ export function GalleryView({ photos, setPhotos, onGoToUpload }: GalleryViewProp
             Gallery
           </h1>
           <p className="text-neutral-500 text-sm mt-1">
-            Click photos to select · Shift-click for a range · Double-click to like
+            Click photos to select · Shift-click for a range · Double-click to like · Hold to preview
           </p>
         </div>
 
@@ -271,14 +312,16 @@ export function GalleryView({ photos, setPhotos, onGoToUpload }: GalleryViewProp
             />
           </div>
 
-          {/* Select all visible */}
+          {/* Select all visible ⇄ deselect all */}
           <button
-            onClick={() => selectMany(filtered.map((p) => p.id))}
+            onClick={() => (allVisibleSelected ? clearSelection() : selectMany(filtered.map((p) => p.id)))}
             disabled={filtered.length === 0}
-            className="flex items-center gap-2 px-3 py-2.5 rounded-xl border border-white/[0.05] bg-white/[0.03] text-[12px] font-medium text-neutral-400 hover:text-white transition-all cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
+            className="flex items-center gap-2 px-3 py-2.5 rounded-xl border border-white/[0.05] bg-white/[0.03] text-[12px] font-medium text-neutral-400 hover:text-white transition-all cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed whitespace-nowrap"
           >
-            <CheckSquare className="w-4 h-4" strokeWidth={1.5} />
-            Select all
+            {allVisibleSelected
+              ? <><Square className="w-4 h-4" strokeWidth={1.5} />Deselect all</>
+              : <><CheckSquare className="w-4 h-4" strokeWidth={1.5} />Select all</>
+            }
           </button>
 
           {/* Discard the current issue category */}
@@ -354,6 +397,7 @@ export function GalleryView({ photos, setPhotos, onGoToUpload }: GalleryViewProp
               onToggleLike={toggleLike}
               onDiscard={discardOne}
               onDownload={downloadOne}
+              onPeek={openPeek}
             />
           ))}
         </div>
@@ -438,6 +482,53 @@ export function GalleryView({ photos, setPhotos, onGoToUpload }: GalleryViewProp
               <Trash2 className="w-3.5 h-3.5" strokeWidth={1.5} />
               Delete
             </button>
+          </div>
+        </div>
+      )}
+
+      {/* Press-and-hold preview: the whole frame, uncropped. Ignores the pointer so the release still reaches the page. */}
+      {peek && peekPhoto && (
+        <div className="fixed inset-0 z-[70] flex flex-col items-center justify-center gap-4 p-4 bg-black/90 backdrop-blur-sm pointer-events-none select-none">
+          <div className="relative w-[92vw] h-[80vh]">
+            <img
+              src={peekPhoto.thumbUrl}
+              alt={peekPhoto.fileName}
+              draggable={false}
+              className="absolute inset-0 w-full h-full object-contain"
+            />
+            <img
+              src={peek.url}
+              alt=""
+              draggable={false}
+              onLoad={() => setPeek((p) => (p && p.url === peek.url ? { ...p, loaded: true } : p))}
+              className={`absolute inset-0 w-full h-full object-contain transition-opacity duration-200 ${
+                peek.loaded ? 'opacity-100' : 'opacity-0'
+              }`}
+            />
+          </div>
+          <div className="flex flex-wrap items-center justify-center gap-2 max-w-[92vw]">
+            <span className="text-[13px] font-medium text-white truncate max-w-[60vw]">{peekPhoto.fileName}</span>
+            <span className="text-[10px] font-mono text-white/60 bg-white/[0.06] border border-white/[0.08] px-2 py-0.5 rounded">
+              {peekPhoto.resolution} · {peekPhoto.size}
+            </span>
+            {peekPhoto.issues.length > 0 ? (
+              peekPhoto.issues.map((issue) => {
+                const meta = ISSUE_META[issue]
+                return (
+                  <span
+                    key={issue}
+                    className={`inline-flex items-center gap-1 text-[9px] font-mono font-semibold uppercase tracking-[0.12em] px-2 py-0.5 rounded-full border ${meta.bgColor} ${meta.color} ${meta.borderColor}`}
+                  >
+                    <span className="text-[8px]">{meta.icon}</span>
+                    {meta.label}
+                  </span>
+                )
+              })
+            ) : (
+              <span className="inline-flex items-center gap-1 text-[9px] font-mono font-semibold uppercase tracking-[0.12em] px-2 py-0.5 rounded-full border bg-emerald-400/[0.08] text-emerald-300 border-emerald-400/20">
+                ✓ Sharp
+              </span>
+            )}
           </div>
         </div>
       )}

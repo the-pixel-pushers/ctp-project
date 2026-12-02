@@ -12,7 +12,7 @@ from app.analyzers.blur.analyzer import (
     reblur_sharpness,
     tile_stats,
 )
-from app.imaging import Face, PreparedImage
+from app.imaging import Face, FaceCrop, PreparedImage
 from tests.conftest import blurry_image, bokeh_image, landscape_image, sharp_image, soft_background
 
 THRESHOLD = 80.0
@@ -474,3 +474,137 @@ def test_no_face_or_tiny_face_keeps_tile_verdict():
     assert analyzer.analyze(with_face(img, None)).flag == expected
     tiny = (10, 10, 20, 20)  # under MIN_FACE_WIDTH of an 800 px frame: a background person / false hit
     assert analyzer.analyze(with_face(img, tiny)).flag == expected
+
+
+# --- full-resolution face (Portrait preset) -----------------------------------------
+
+
+def synthetic_face(width: int = 480, height: int = 600) -> np.ndarray:
+    """Grayscale face-like crop: smooth skin, dark eyes with catchlights, nose and mouth, all with
+    crisp edges, plus faint sensor noise. Stands in for a `PreparedImage.face_hires` crop."""
+    g = np.full((height, width), 150, np.uint8)
+    cv2.ellipse(g, (width // 2, height // 2), (width // 2 - 20, height // 2 - 20), 0, 0, 360, 200, -1)
+    for x in (width // 3, 2 * width // 3):
+        cv2.ellipse(g, (x, height * 2 // 5), (width // 10, height // 25), 0, 0, 360, 40, -1)
+        cv2.circle(g, (x, height * 2 // 5), height // 60, 250, -1)
+    cv2.line(g, (width // 2, height * 2 // 5), (width // 2, height * 3 // 5), 110, 6)
+    cv2.ellipse(g, (width // 2, height * 3 // 4), (width // 6, height // 30), 0, 0, 360, 90, -1)
+    noise = np.random.default_rng(1).normal(0, 1.5, g.shape)
+    return np.clip(g + noise, 0, 255).astype(np.uint8)
+
+
+def camera_shake(face: np.ndarray, length: int = 25) -> np.ndarray:
+    return cv2.filter2D(face, -1, np.full((1, length), 1.0 / length))
+
+
+def with_hires_face(img, face, proxy_box=FACE_BOX):
+    """Image with a full-resolution face crop; `proxy_box` is where the detector found it on the
+    proxy (its width decides whether the face is big enough to overrule a blurry frame)."""
+    crops = [] if face is None else [FaceCrop(face, proxy_box[2])]
+    image = PreparedImage(img, face_hires=crops)
+    image.__dict__["faces"] = [Face(*proxy_box, score=0.9)]
+    return image
+
+
+HIRES = BlurSettings(face_reblur=0.45)
+
+
+def test_sharp_hires_face_turns_blurry_frame_into_shallow_focus():
+    result = BlurAnalyzer(HIRES).analyze(with_hires_face(soft_background(), synthetic_face()))
+    assert result.flag == "SHALLOW_FOCUS"
+    assert result.metrics["face_crispness"] >= 0.45
+    assert result.score >= 0.5
+
+
+@pytest.mark.parametrize(
+    "blur",
+    [camera_shake, lambda f: cv2.GaussianBlur(f, (0, 0), 5)],
+    ids=["camera_shake", "missed_focus"],
+)
+def test_soft_hires_face_makes_sharp_frame_blurry(blur):
+    # The proxy looks sharp everywhere; only the full-resolution face shows the blur.
+    result = BlurAnalyzer(HIRES).analyze(with_hires_face(sharp_image(), blur(synthetic_face())))
+    assert result.flag == "BLURRY"
+    assert result.metrics["face_crispness"] < 0.45
+    assert result.score < 0.5
+
+
+def test_hires_face_check_is_independent_of_face_size():
+    small = cv2.resize(synthetic_face(), (240, 300), interpolation=cv2.INTER_AREA)
+    for face in (synthetic_face(), small):
+        assert BlurAnalyzer(HIRES).analyze(with_hires_face(sharp_image(), face)).flag == "SHARP"
+
+
+def test_hires_face_check_is_off_by_default_and_without_a_crop(analyzer):
+    blurred = camera_shake(synthetic_face())
+    assert analyzer.analyze(with_hires_face(sharp_image(), blurred)).flag == "SHARP"
+    assert "face_crispness" not in analyzer.analyze(with_hires_face(sharp_image(), blurred)).metrics
+    # Enabled, but no full-resolution face (e.g. built from pixels): the proxy rules decide.
+    assert BlurAnalyzer(HIRES).analyze(with_hires_face(sharp_image(), None)).flag == "SHARP"
+
+
+def test_hires_face_takes_precedence_over_proxy_face_sharpness():
+    img = sharp_image()
+    img[200:400, 300:500] = soft_background(200, 200)  # the proxy face alone would say BLURRY
+    image = with_face(img, FACE_BOX)
+    image.face_hires = [FaceCrop(synthetic_face(), FACE_BOX[2])]
+    result = BlurAnalyzer(BlurSettings(face_sharpness=10, face_reblur=0.45)).analyze(image)
+    assert result.flag != "BLURRY"
+    assert "face_sharpness" not in result.metrics
+
+
+def test_small_sharp_hires_face_cannot_overrule_a_blurry_frame():
+    # A face under MIN_FACE_WIDTH (5%) is judged only because the crop has enough pixels. On a
+    # small, dark, grainy face the grain can pass for crisp edges, so it may confirm blur but never
+    # turn a frame-level BLURRY into SHALLOW_FOCUS.
+    small_box = (370, 100, 32, 44)  # 4% of an 800 px frame
+    image = with_hires_face(soft_background(), synthetic_face(), proxy_box=small_box)
+    result = BlurAnalyzer(HIRES).analyze(image)
+    assert result.flag == "BLURRY"
+    assert result.metrics["face_crispness"] >= 0.45  # the face alone would have passed
+    # ...but a small blurry face still flags an otherwise sharp frame.
+    shaken = with_hires_face(sharp_image(), camera_shake(synthetic_face()), proxy_box=small_box)
+    assert BlurAnalyzer(HIRES).analyze(shaken).flag == "BLURRY"
+
+
+def with_hires_faces(img, *faces):
+    """Group shot: (crop, proxy_box) pairs, largest first, as `prepare_image` would cut them."""
+    image = PreparedImage(img, face_hires=[FaceCrop(face, box[2]) for face, box in faces])
+    image.__dict__["faces"] = [Face(*box, score=0.9) for _, box in faces]
+    return image
+
+
+NEAR_BOX = (40, 40, 120, 140)  # 15% of an 800 px frame: someone close to the camera
+BACK_BOX = (400, 100, 90, 110)  # 11%: the subject further back
+
+
+def test_group_shot_with_one_out_of_focus_face_is_judged_on_the_sharpest_face():
+    # The largest face is out of focus (someone near the camera), the subject behind is sharp.
+    soft_near = cv2.GaussianBlur(synthetic_face(), (0, 0), 5)
+    image = with_hires_faces(sharp_image(), (soft_near, NEAR_BOX), (synthetic_face(), BACK_BOX))
+    result = BlurAnalyzer(HIRES).analyze(image)
+    assert result.flag == "SHARP"
+    assert result.metrics["face_crispness"] >= 0.45
+    assert result.metrics["faces_judged"] == 2
+    # The same group on a soft frame: the sharp face makes it SHALLOW_FOCUS, as for a single face.
+    on_soft = with_hires_faces(soft_background(), (soft_near, NEAR_BOX), (synthetic_face(), BACK_BOX))
+    assert BlurAnalyzer(HIRES).analyze(on_soft).flag == "SHALLOW_FOCUS"
+
+
+def test_group_shot_with_every_face_soft_is_blurry():
+    shaken = camera_shake(synthetic_face())
+    image = with_hires_faces(sharp_image(), (shaken, NEAR_BOX), (shaken, BACK_BOX))
+    result = BlurAnalyzer(HIRES).analyze(image)
+    assert result.flag == "BLURRY"
+    assert result.metrics["face_crispness"] < 0.45
+
+
+def test_tiny_background_face_cannot_vouch_for_a_soft_subject():
+    # A face under FACE_PEER_MIN_RATIO of the largest face's width (audience, bystander) is not judged.
+    tiny_box = (600, 100, 70, 85)  # 58% of NEAR_BOX: like the audience faces on the runway set
+    image = with_hires_faces(
+        sharp_image(), (camera_shake(synthetic_face()), NEAR_BOX), (synthetic_face(), tiny_box)
+    )
+    result = BlurAnalyzer(HIRES).analyze(image)
+    assert result.flag == "BLURRY"
+    assert result.metrics["faces_judged"] == 1
