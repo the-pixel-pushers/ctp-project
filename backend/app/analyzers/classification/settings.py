@@ -21,8 +21,16 @@ class ClassificationSettings(BaseSettings):
     # category -> text prompts describing it. Prompts are averaged ("prompt ensembling"), which
     # is noticeably more robust than a single prompt. Override as JSON in PHOTOSORT_CLASSIFY_CATEGORIES.
     categories: dict[str, list[str]] = {
-        "people": ["a photo of a person", "a group photo of people", "a selfie", "a portrait photo"],
-        "animals": ["a photo of a pet", "a photo of a dog", "a photo of a cat", "a photo of a wild animal"],
+        # Keep these specific to *humans*: a generic prompt like "a portrait photo" also matches
+        # close-ups of animals and objects, which made PEOPLE the default for anything unclear.
+        "people": ["a photo of a person", "a group photo of people", "a selfie of a person"],
+        "animals": [
+            "a photo of a pet",
+            "a photo of a dog",
+            "a photo of a cat",
+            "a photo of a bird",
+            "a photo of a wild animal",
+        ],
         "food": ["a photo of food", "a photo of a meal on a plate", "a photo of a drink"],
         "nature": ["a landscape photo", "a photo of mountains", "a photo of a beach", "a photo of a forest"],
         "flowers": ["a photo of a flower", "a close-up photo of flowers", "a bouquet of flowers"],
@@ -35,3 +43,16 @@ class ClassificationSettings(BaseSettings):
             "a photo of a whiteboard",
         ],
     }
+
+    # Catch-all "none of the above" category. Softmax always picks *some* category, so without
+    # this, photos that fit nothing (objects, textures, abstract shots) get forced into the
+    # vaguest one. It competes like a normal category; when it wins, the photo is UNCATEGORIZED.
+    # Set to [] to disable.
+    other_prompts: list[str] = [
+        "a photo of an object",
+        "a photo of a household item",
+        "a close-up photo of a texture",
+        "an abstract pattern",
+        "a plain background",
+        "a photo of a symbol or logo",
+    ]

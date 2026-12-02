@@ -5,11 +5,14 @@ prompts ("a photo of a dog", ...); their embeddings are averaged into one vector
 computed once at startup. Per image we embed the photo, take its cosine similarity to every
 category, and softmax those into probabilities.
 
-- flag: the top category, uppercased (PEOPLE, FOOD, ...), or UNCATEGORIZED if the top
-  probability is below `min_confidence`.
+A catch-all "other" category (from `other_prompts`) competes alongside the real ones, so photos
+that fit none of them have somewhere to go instead of being forced into the vaguest category.
+
+- flag: the top category, uppercased (PEOPLE, FOOD, ...), or UNCATEGORIZED if "other" wins
+  or the top probability is below `min_confidence`.
 - score: the top probability, i.e. how confident the label is.
-- metrics: every category's probability, so the frontend can also do multi-label sorting
-  (e.g. "anything with people >= 0.3").
+- metrics: every category's probability (including "other"), so the frontend can also do
+  multi-label sorting (e.g. "anything with people >= 0.3"), plus `match_similarity`.
 """
 
 import numpy as np
@@ -20,6 +23,8 @@ from app.analyzers.classification.settings import ClassificationSettings
 from app.imaging import PreparedImage
 
 UNCATEGORIZED = "UNCATEGORIZED"
+OTHER = "other"  # internal label of the catch-all category built from `other_prompts`
+MATCH_SIMILARITY = "match_similarity"
 
 
 def softmax(x: np.ndarray) -> np.ndarray:
@@ -51,20 +56,26 @@ class ClassificationAnalyzer(Analyzer):
         self.encoder = encoder or OpenClipEncoder(
             self.settings.model_name, self.settings.pretrained, self.settings.torch_threads
         )
-        self.labels = list(self.settings.categories)
-        self.text_embeddings = category_embeddings(self.encoder, self.settings.categories)
+        categories = dict(self.settings.categories)
+        if self.settings.other_prompts:
+            if OTHER in categories:
+                raise ValueError(f"{OTHER!r} is reserved for the catch-all category (other_prompts)")
+            categories[OTHER] = self.settings.other_prompts
+        self.labels = list(categories)
+        self.text_embeddings = category_embeddings(self.encoder, categories)
 
     def analyze(self, image: PreparedImage) -> AnalysisResult:
         image_embedding = self.encoder.encode_image(image.rgb)
-        logits = self.encoder.logit_scale * (self.text_embeddings @ image_embedding)
-        probs = softmax(logits)
+        similarities = self.text_embeddings @ image_embedding
+        probs = softmax(self.encoder.logit_scale * similarities)
 
         best = int(np.argmax(probs))
-        confidence = float(probs[best])
-        flag = self.labels[best].upper() if confidence >= self.settings.min_confidence else UNCATEGORIZED
+        label, confidence = self.labels[best], float(probs[best])
+        uncategorized = label == OTHER or confidence < self.settings.min_confidence
+        flag = UNCATEGORIZED if uncategorized else label.upper()
 
-        return AnalysisResult(
-            flag=flag,
-            score=round(confidence, 4),
-            metrics={label: round(float(p), 4) for label, p in zip(self.labels, probs, strict=True)},
-        )
+        metrics = {label: round(float(p), 4) for label, p in zip(self.labels, probs, strict=True)}
+        # Raw cosine similarity of the winning category: how well the photo matches it in absolute
+        # terms (softmax only says how it compares to the others). Useful for tuning prompts.
+        metrics[MATCH_SIMILARITY] = round(float(similarities[best]), 4)
+        return AnalysisResult(flag=flag, score=round(confidence, 4), metrics=metrics)

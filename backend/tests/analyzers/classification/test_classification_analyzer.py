@@ -4,7 +4,13 @@ import numpy as np
 import pytest
 
 from app.analyzers.classification import ClassificationAnalyzer, ClassificationSettings
-from app.analyzers.classification.analyzer import UNCATEGORIZED, category_embeddings, softmax
+from app.analyzers.classification.analyzer import (
+    MATCH_SIMILARITY,
+    OTHER,
+    UNCATEGORIZED,
+    category_embeddings,
+    softmax,
+)
 from app.imaging import PreparedImage
 from tests.conftest import sharp_image
 
@@ -14,6 +20,7 @@ PROMPTS = {
     "a cat": [0.8, 0.6, 0.0],
     "a pizza": [0.0, 1.0, 0.0],
     "a beach": [0.0, 0.0, 1.0],
+    "an object": [-1.0, 0.0, 0.0],
 }
 CATEGORIES = {"animals": ["a dog", "a cat"], "food": ["a pizza"], "nature": ["a beach"]}
 
@@ -38,8 +45,10 @@ class FakeEncoder:
         return np.stack([unit(PROMPTS[t]) for t in texts])
 
 
-def make(image_vector, min_confidence: float = 0.35, categories=CATEGORIES):
-    settings = ClassificationSettings(categories=categories, min_confidence=min_confidence)
+def make(image_vector, min_confidence: float = 0.35, categories=CATEGORIES, other_prompts=()):
+    settings = ClassificationSettings(
+        categories=categories, min_confidence=min_confidence, other_prompts=list(other_prompts)
+    )
     encoder = FakeEncoder(image_vector)
     return ClassificationAnalyzer(settings, encoder=encoder), encoder
 
@@ -60,10 +69,37 @@ def test_top_category_becomes_flag(vector, flag):
 
 def test_metrics_are_per_category_probabilities():
     result = run(make([1, 0, 0])[0])
-    assert set(result.metrics) == set(CATEGORIES)
-    assert sum(result.metrics.values()) == pytest.approx(1.0, abs=1e-3)
-    assert all(isinstance(v, float) and 0.0 <= v <= 1.0 for v in result.metrics.values())
-    assert result.score == max(result.metrics.values())
+    probs = {k: v for k, v in result.metrics.items() if k != MATCH_SIMILARITY}
+    assert set(probs) == set(CATEGORIES)
+    assert sum(probs.values()) == pytest.approx(1.0, abs=1e-3)
+    assert all(isinstance(v, float) and 0.0 <= v <= 1.0 for v in probs.values())
+    assert result.score == max(probs.values())
+
+
+def test_match_similarity_is_raw_cosine_of_winner():
+    result = run(make([0, 0, 1])[0])  # identical to "a beach"
+    assert result.flag == "NATURE"
+    assert result.metrics[MATCH_SIMILARITY] == pytest.approx(1.0)
+
+
+def test_catch_all_wins_for_photos_that_fit_no_category():
+    """Without a catch-all, softmax would force this into the nearest real category."""
+    vector = [-1, 0.05, 0]
+    assert run(make(vector)[0]).flag != UNCATEGORIZED
+    result = run(make(vector, other_prompts=["an object"])[0])
+    assert result.flag == UNCATEGORIZED
+    assert result.metrics[OTHER] > 0.9
+
+
+def test_catch_all_does_not_steal_clear_matches():
+    result = run(make([0, 1, 0], other_prompts=["an object"])[0])
+    assert result.flag == "FOOD"
+    assert OTHER in result.metrics
+
+
+def test_other_is_reserved_when_catch_all_is_on():
+    with pytest.raises(ValueError, match="reserved"):
+        make([1, 0, 0], categories={**CATEGORIES, OTHER: ["a dog"]}, other_prompts=["an object"])
 
 
 def test_ambiguous_image_is_uncategorized():
