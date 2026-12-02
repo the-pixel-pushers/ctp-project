@@ -18,7 +18,9 @@ import {
   LayoutGrid,
 } from 'lucide-react'
 import { ISSUE_META, type Photo } from '../lib/photos'
+import { UNCATEGORIZED, categoryLabel, sortCategories } from '../lib/categories'
 import { downloadPhotos } from '../lib/download'
+import { CategoryIcon } from './CategoryIcon'
 import { PhotoCard } from './PhotoCard'
 
 type FilterMode = 'clean' | 'overexposed' | 'underexposed' | 'blurry' | 'issues' | 'liked' | 'all'
@@ -37,6 +39,9 @@ interface GalleryViewProps {
 const plural = (n: number, word = 'photo') => `${n} ${word}${n !== 1 ? 's' : ''}`
 
 const ISSUE_FILTERS: ReadonlySet<FilterMode> = new Set(['overexposed', 'underexposed', 'blurry', 'issues'])
+
+/** Photos the classifier didn't label (or that weren't classified at all) share one bucket. */
+const subjectOf = (p: Photo) => p.category ?? UNCATEGORIZED
 
 function matchesFilter(p: Photo, mode: FilterMode): boolean {
   switch (mode) {
@@ -61,6 +66,8 @@ export function GalleryView({ photos, setPhotos, onGoToUpload }: GalleryViewProp
   const [filterMode, setFilterMode] = useState<FilterMode>(() =>
     photos.length > 0 && !photos.some((p) => p.issues.length === 0) ? 'all' : 'clean'
   )
+  /** Subject from the classification analyzer; null = any. Combines (AND) with the quality filter. */
+  const [subjectFilter, setSubjectFilter] = useState<string | null>(null)
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set())
   const [pendingDelete, setPendingDelete] = useState<PendingDelete | null>(null)
   const [isDownloading, setIsDownloading] = useState(false)
@@ -147,12 +154,39 @@ export function GalleryView({ photos, setPhotos, onGoToUpload }: GalleryViewProp
     [download]
   )
 
+  /* ---------------- Subjects ---------------- */
+
+  // Driven by the data, so categories added on the backend show up without a frontend change.
+  // The list comes from all photos (chips don't jump around); counts follow the quality filter,
+  // so each chip shows how many photos clicking it will reveal.
+  const subjects = useMemo(() => {
+    const all = new Map<string, number>()
+    for (const p of photos) all.set(subjectOf(p), (all.get(subjectOf(p)) ?? 0) + 1)
+    return sortCategories(all)
+  }, [photos])
+  const subjectCounts = useMemo(() => {
+    const c = new Map<string, number>()
+    for (const p of photos) if (matchesFilter(p, filterMode)) c.set(subjectOf(p), (c.get(subjectOf(p)) ?? 0) + 1)
+    return c
+  }, [photos, filterMode])
+  // Hide all subject UI when the backend has classification switched off.
+  const hasSubjects = photos.some((p) => p.category !== null)
+  const activeSubject = subjectFilter !== null && subjects.includes(subjectFilter) ? subjectFilter : null
+
   /* ---------------- Filtering ---------------- */
 
   const filtered = useMemo(() => {
     const q = searchQuery.toLowerCase()
-    return photos.filter((p) => matchesFilter(p, filterMode) && (!q || p.fileName.toLowerCase().includes(q)))
-  }, [photos, searchQuery, filterMode])
+    return photos.filter(
+      (p) =>
+        matchesFilter(p, filterMode) &&
+        (activeSubject === null || subjectOf(p) === activeSubject) &&
+        // Matches the file name or the subject, so typing "food" finds food photos.
+        (!q ||
+          p.fileName.toLowerCase().includes(q) ||
+          (p.category !== null && categoryLabel(p.category).toLowerCase().includes(q)))
+    )
+  }, [photos, searchQuery, filterMode, activeSubject])
 
   useEffect(() => {
     filteredRef.current = filtered
@@ -248,6 +282,14 @@ export function GalleryView({ photos, setPhotos, onGoToUpload }: GalleryViewProp
     { label: 'All', value: 'all', icon: <LayoutGrid className="w-3.5 h-3.5" strokeWidth={1.5} />, active: 'bg-white text-black' },
   ]
   const activeChip = filterChips.find((c) => c.value === filterMode)!
+  // "Discard these" works on an issue category, a subject (e.g. all screenshots), or both.
+  const canDiscardView = ISSUE_FILTERS.has(filterMode) || activeSubject !== null
+  const viewLabel = [
+    ISSUE_FILTERS.has(filterMode) ? activeChip.label.toLowerCase() : null,
+    activeSubject ? categoryLabel(activeSubject).toLowerCase() : null,
+  ]
+    .filter(Boolean)
+    .join(' ')
   const flaggedIds = photos.filter((p) => p.issues.length > 0).map((p) => p.id)
   const likedPhotos = photos.filter((p) => p.liked)
 
@@ -324,10 +366,10 @@ export function GalleryView({ photos, setPhotos, onGoToUpload }: GalleryViewProp
             }
           </button>
 
-          {/* Discard the current issue category */}
-          {ISSUE_FILTERS.has(filterMode) && (
+          {/* Discard the current issue category and/or subject */}
+          {canDiscardView && (
             <button
-              onClick={() => requestDelete(filtered.map((p) => p.id), `these ${activeChip.label.toLowerCase()} photos`)}
+              onClick={() => requestDelete(filtered.map((p) => p.id), `these ${viewLabel} photos`)}
               disabled={filtered.length === 0}
               className="flex items-center gap-2 px-3 py-2.5 rounded-xl border border-white/[0.05] bg-white/[0.03] text-[12px] font-medium text-neutral-400 hover:text-red-400 hover:border-red-400/20 transition-all cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
             >
@@ -364,6 +406,36 @@ export function GalleryView({ photos, setPhotos, onGoToUpload }: GalleryViewProp
             )
           })}
         </div>
+
+        {/* Subject chips (from the classification analyzer) */}
+        {hasSubjects && (
+          <div className="flex items-center gap-2 flex-wrap">
+            <span className="text-[10px] font-mono text-neutral-600 uppercase tracking-wider mr-1">
+              Subject
+            </span>
+            {[null, ...subjects].map((subject) => {
+              const active = activeSubject === subject
+              return (
+                <button
+                  key={subject ?? 'any'}
+                  // Clicking the active subject again clears it.
+                  onClick={() => setSubjectFilter(active ? null : subject)}
+                  className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full text-[11px] font-mono tracking-wide transition-all duration-200 cursor-pointer border ${
+                    active
+                      ? 'bg-violet-300 text-black border-violet-300/40 font-semibold'
+                      : 'bg-transparent text-neutral-500 border-white/[0.05] hover:text-neutral-200 hover:border-white/[0.1]'
+                  }`}
+                >
+                  {subject && <CategoryIcon category={subject} className="w-3 h-3" strokeWidth={1.5} />}
+                  {subject ? categoryLabel(subject) : 'Any'}
+                  <span className={`text-[9px] ${active ? 'text-black/50' : 'text-neutral-700'}`}>
+                    {subject ? subjectCounts.get(subject) ?? 0 : counts[filterMode]}
+                  </span>
+                </button>
+              )
+            })}
+          </div>
+        )}
       </div>
 
       {/* Content */}
@@ -527,6 +599,12 @@ export function GalleryView({ photos, setPhotos, onGoToUpload }: GalleryViewProp
             ) : (
               <span className="inline-flex items-center gap-1 text-[9px] font-mono font-semibold uppercase tracking-[0.12em] px-2 py-0.5 rounded-full border bg-emerald-400/[0.08] text-emerald-300 border-emerald-400/20">
                 ✓ Sharp
+              </span>
+            )}
+            {peekPhoto.category && peekPhoto.category !== UNCATEGORIZED && (
+              <span className="inline-flex items-center gap-1 text-[9px] font-mono font-semibold uppercase tracking-[0.12em] px-2 py-0.5 rounded-full border bg-violet-400/[0.08] text-violet-200 border-violet-400/20">
+                <CategoryIcon category={peekPhoto.category} className="w-2.5 h-2.5" strokeWidth={2} />
+                {categoryLabel(peekPhoto.category)}
               </span>
             )}
           </div>

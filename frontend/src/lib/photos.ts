@@ -19,6 +19,11 @@ export interface Photo {
   flags: Record<string, string>
   /** Raw backend metrics per analyzer, e.g. { blur: { focus_ratio: 31.2, ... } }; used for tuning suggestions. */
   metrics: Record<string, Record<string, number>>
+  /** Top content category from the classification analyzer, e.g. 'animals' or 'uncategorized'.
+   *  null when classification is switched off on the backend or failed for this photo. */
+  category: string | null
+  /** The classifier's confidence in `category`, 0-1. */
+  categoryConfidence: number | null
   liked: boolean
   dateAdded: string
 }

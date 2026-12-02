@@ -109,7 +109,18 @@ function App() {
     const request = suggestionRequest.current
     const snapshot: UndoSnapshot = {
       values: tuning.values,
-      fields: new Map(photos.map((p) => [p.id, { issues: p.issues, flags: p.flags, metrics: p.metrics }])),
+      fields: new Map(
+        photos.map((p) => [
+          p.id,
+          {
+            issues: p.issues,
+            flags: p.flags,
+            metrics: p.metrics,
+            category: p.category,
+            categoryConfidence: p.categoryConfidence,
+          },
+        ])
+      ),
       appliedValues: valuesForPreset(catalog, preset),
     }
     tuning.applyPreset(preset)

@@ -108,7 +108,7 @@ export async function suggestPreset(photos: Pick<Photo, 'flags' | 'metrics'>[]):
   return res.json()
 }
 
-export type AnalysisFields = Pick<Photo, 'issues' | 'flags' | 'metrics'>
+export type AnalysisFields = Pick<Photo, 'issues' | 'flags' | 'metrics' | 'category' | 'categoryConfidence'>
 
 /** The analysis-derived Photo fields, shared by first analysis and re-analysis. */
 export function analysisFields(analyses: Record<string, AnalysisOut>): AnalysisFields {
@@ -116,6 +116,7 @@ export function analysisFields(analyses: Record<string, AnalysisOut>): AnalysisF
     issues: issuesFromAnalyses(analyses),
     flags: Object.fromEntries(Object.entries(analyses).map(([name, a]) => [name, a.flag ?? 'ERROR'])),
     metrics: Object.fromEntries(Object.entries(analyses).map(([name, a]) => [name, a.metrics ?? {}])),
+    ...categoryFromAnalyses(analyses),
   }
 }
 
@@ -127,4 +128,14 @@ export function issuesFromAnalyses(analyses: Record<string, AnalysisOut>): Quali
   // SHALLOW_FOCUS (intentional background blur) counts as fine.
   if (analyses.blur?.flag === 'BLURRY') issues.push('blurry')
   return issues
+}
+
+/** The classification analyzer's top category (flag 'ANIMALS' -> 'animals') and its confidence. */
+export function categoryFromAnalyses(analyses: Record<string, AnalysisOut>): {
+  category: string | null
+  categoryConfidence: number | null
+} {
+  const c = analyses.classification
+  if (c?.status !== 'success' || !c.flag) return { category: null, categoryConfidence: null }
+  return { category: c.flag.toLowerCase(), categoryConfidence: c.score }
 }
