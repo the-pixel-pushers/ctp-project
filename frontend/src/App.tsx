@@ -1,5 +1,5 @@
-import { useRef, useState } from 'react'
-import { Aperture, Upload, Images, Sparkles, AlertCircle, X } from 'lucide-react'
+import { useRef, useState, useTransition } from 'react'
+import { Aperture, Upload, Images, AlertCircle, X } from 'lucide-react'
 import { UploadView } from './components/UploadView'
 import { GalleryView } from './components/GalleryView'
 import { TuningPanel } from './components/TuningPanel'
@@ -23,6 +23,14 @@ const sameFlags = (a: Record<string, string>, b: Record<string, string>) =>
 
 function App() {
   const [activeTab, setActiveTab] = useState<Tab>('upload')
+  // The switch's pill follows `navTab` right away; the page itself (`activeTab`) renders in a
+  // transition, so drawing a large gallery can't stall the slide.
+  const [navTab, setNavTab] = useState<Tab>('upload')
+  const [, startTransition] = useTransition()
+  const goTo = (tab: Tab) => {
+    setNavTab(tab)
+    startTransition(() => setActiveTab(tab))
+  }
   const [photos, setPhotos] = useState<Photo[]>([])
   const tuning = useTuning()
   const [isReanalyzing, setIsReanalyzing] = useState(false)
@@ -35,7 +43,7 @@ function App() {
 
   const handleAnalyzed = (newPhotos: Photo[], overridesUsed: TuningValues) => {
     setPhotos((prev) => [...newPhotos, ...prev])
-    setActiveTab('gallery')
+    goTo('gallery')
     const request = ++suggestionRequest.current
     setSuggestion(null)
     setUndoSnapshot(null)
@@ -153,52 +161,48 @@ function App() {
 
           <div className="w-px h-5 bg-white/[0.08]" />
 
-          {/* Tab Buttons */}
-          <button
-            onClick={() => setActiveTab('upload')}
-            className={`flex items-center gap-2 px-4 py-2 rounded-full text-[13px] font-medium transition-all duration-300 cursor-pointer ${
-              activeTab === 'upload'
-                ? 'bg-white text-black'
-                : 'text-neutral-400 hover:text-white'
-            }`}
-          >
-            <Upload className="w-3.5 h-3.5" />
-            Upload
-          </button>
-          <button
-            onClick={() => setActiveTab('gallery')}
-            className={`flex items-center gap-2 px-4 py-2 rounded-full text-[13px] font-medium transition-all duration-300 cursor-pointer ${
-              activeTab === 'gallery'
-                ? 'bg-white text-black'
-                : 'text-neutral-400 hover:text-white'
-            }`}
-          >
-            <Images className="w-3.5 h-3.5" />
-            Gallery
-          </button>
-
-          <div className="w-px h-5 bg-white/[0.08]" />
-
-          {/* CTA */}
-          <button
-            onClick={() => setActiveTab('upload')}
-            className="flex items-center gap-1.5 px-4 py-2 rounded-full text-[13px] font-medium text-black bg-gradient-to-r from-violet-400 to-fuchsia-400 hover:from-violet-300 hover:to-fuchsia-300 transition-all duration-300 cursor-pointer shadow-lg shadow-violet-500/20">
-            <Sparkles className="w-3.5 h-3.5" />
-            Analyze
-          </button>
+          {/* Tab switch: equal-width tabs with a white pill that slides under the active one */}
+          <div role="tablist" aria-label="View" className="relative grid grid-cols-2 ml-1">
+            <span
+              aria-hidden
+              className={`absolute inset-y-0 left-0 w-1/2 rounded-full bg-white shadow-md shadow-black/30 transition-transform duration-500 ease-[cubic-bezier(0.22,1,0.36,1)] will-change-transform motion-reduce:transition-none ${
+                navTab === 'gallery' ? 'translate-x-full' : 'translate-x-0'
+              }`}
+            />
+            {([
+              { tab: 'upload', label: 'Upload', icon: <Upload className="w-3.5 h-3.5" /> },
+              { tab: 'gallery', label: 'Gallery', icon: <Images className="w-3.5 h-3.5" /> },
+            ] as const).map(({ tab, label, icon }) => (
+              <button
+                key={tab}
+                role="tab"
+                aria-selected={navTab === tab}
+                onClick={() => goTo(tab)}
+                className={`relative z-10 flex items-center justify-center gap-2 px-4 py-2 rounded-full text-[13px] font-medium transition-colors duration-500 ease-[cubic-bezier(0.22,1,0.36,1)] cursor-pointer ${
+                  navTab === tab ? 'text-black' : 'text-neutral-400 hover:text-white'
+                }`}
+              >
+                {icon}
+                {label}
+              </button>
+            ))}
+          </div>
         </nav>
       </header>
 
       {/* Main Content */}
       <main className="flex-1 relative z-10 pt-24 pb-12">
         <div className="max-w-[1400px] mx-auto px-6">
-          <TuningPanel
-            tuning={tuning}
-            photoCount={photos.length}
-            isReanalyzing={isReanalyzing}
-            onReanalyze={() => reanalyze()}
-            suggestedPresetId={suggestion?.kind === 'offer' ? suggestion.suggestion.preset_id : null}
-          />
+          {/* Upload has its own preset picker; full tuning lives with the results. */}
+          {activeTab === 'gallery' && (
+            <TuningPanel
+              tuning={tuning}
+              photoCount={photos.length}
+              isReanalyzing={isReanalyzing}
+              onReanalyze={() => reanalyze()}
+              suggestedPresetId={suggestion?.kind === 'offer' ? suggestion.suggestion.preset_id : null}
+            />
+          )}
 
           {isReanalyzing && (
             <div className="mb-6">
@@ -233,9 +237,9 @@ function App() {
           )}
 
           {activeTab === 'upload' ? (
-            <UploadView onAnalyzed={handleAnalyzed} overrides={tuning.overrides} />
+            <UploadView onAnalyzed={handleAnalyzed} tuning={tuning} />
           ) : (
-            <GalleryView photos={photos} setPhotos={setPhotos} onGoToUpload={() => setActiveTab('upload')} />
+            <GalleryView photos={photos} setPhotos={setPhotos} onGoToUpload={() => goTo('upload')} />
           )}
         </div>
       </main>

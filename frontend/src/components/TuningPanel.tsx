@@ -1,6 +1,7 @@
 import { useState } from 'react'
-import { ChevronDown, Loader2, RefreshCw, RotateCcw, SlidersHorizontal, Sparkles } from 'lucide-react'
+import { ChevronDown, Loader2, RefreshCw, RotateCcw, SlidersHorizontal } from 'lucide-react'
 import { activePreset, currentLevel, type Tuning } from '../lib/tuning'
+import { PresetChips } from './PresetChips'
 
 interface TuningPanelProps {
   tuning: Tuning
@@ -73,25 +74,12 @@ export function TuningPanel({
           {/* Presets */}
           <div className="space-y-2">
             <p className="text-[11px] font-mono uppercase tracking-wider text-neutral-600">Scene preset</p>
-            <div className="flex flex-wrap gap-2">
-              {catalog.presets.map((p) => (
-                <button
-                  key={p.id}
-                  onClick={() => tuning.applyPreset(p)}
-                  title={suggestedPresetId === p.id ? `Suggested for this batch. ${p.description}` : p.description}
-                  className={`flex items-center gap-1.5 px-3 py-1.5 rounded-full text-[12px] font-medium border transition-colors cursor-pointer ${
-                    preset?.id === p.id
-                      ? 'bg-white text-black border-white'
-                      : suggestedPresetId === p.id
-                        ? 'border-violet-400/50 text-violet-200 hover:text-white hover:border-violet-300'
-                        : 'border-white/[0.08] text-neutral-400 hover:text-white hover:border-white/[0.2]'
-                  }`}
-                >
-                  {suggestedPresetId === p.id && <Sparkles className="w-3 h-3" strokeWidth={1.5} />}
-                  {p.label}
-                </button>
-              ))}
-            </div>
+            <PresetChips
+              presets={catalog.presets}
+              activeId={preset?.id ?? null}
+              suggestedId={suggestedPresetId}
+              onSelect={tuning.applyPreset}
+            />
           </div>
 
           {/* Plain-language sliders */}
