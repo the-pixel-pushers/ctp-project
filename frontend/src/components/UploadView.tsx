@@ -1,10 +1,9 @@
 import { useRef, useState } from 'react'
-import { Upload, X, ArrowRight, Images, Sparkles, AlertCircle, ChevronDown, Lock, Plus } from 'lucide-react'
+import { X, AlertCircle, ChevronDown, Plus, ArrowRight } from 'lucide-react'
 import {
   ACCEPTED_EXTENSIONS,
   ACCEPTED_TYPES,
   MAX_FILE_BYTES,
-  ISSUE_META,
   formatSize,
   isAcceptedFile,
   makeThumbnail,
@@ -16,6 +15,7 @@ import { analysisFields, cullPhotos } from '../lib/api'
 import { activePreset, type Tuning, type TuningValues } from '../lib/tuning'
 import { ProgressBar } from './ProgressBar'
 import { PresetChips } from './PresetChips'
+import { DitherField } from './DitherField'
 
 interface UploadViewProps {
   /** `overridesUsed` is the tuning the batch was analyzed with (empty = server defaults). */
@@ -63,12 +63,12 @@ export function UploadView({ onAnalyzed, tuning }: UploadViewProps) {
         async (file): Promise<StagedFile> => {
           const base = { id: crypto.randomUUID(), file, fileName: file.name, size: formatSize(file.size) }
           if (file.size > MAX_FILE_BYTES) {
-            return { ...base, thumbUrl: '', resolution: '—', status: 'error', error: 'Larger than 25 MB' }
+            return { ...base, thumbUrl: '', hash: [], resolution: '—', status: 'error', error: 'Larger than 25 MB' }
           }
           try {
             return { ...base, ...(await makeThumbnail(file)), status: 'ready' }
           } catch {
-            return { ...base, thumbUrl: '', resolution: '—', status: 'error', error: 'Could not read image' }
+            return { ...base, thumbUrl: '', hash: [], resolution: '—', status: 'error', error: 'Could not read image' }
           }
         },
         (done, total) => setPreparing({ done, total })
@@ -115,10 +115,12 @@ export function UploadView({ onAnalyzed, tuning }: UploadViewProps) {
           fileName: staged.fileName,
           file: staged.file,
           thumbUrl: staged.thumbUrl, // ownership of the object URL moves to the gallery
+          hash: staged.hash,
           resolution: staged.resolution,
           size: staged.size,
           ...analysisFields(result.analyses),
-          liked: false,
+          status: 'unreviewed',
+          rating: 0,
           dateAdded: today,
         })
       })
@@ -144,47 +146,108 @@ export function UploadView({ onAnalyzed, tuning }: UploadViewProps) {
   const readyBytes = ready.reduce((acc, f) => acc + f.file.size, 0)
 
   const hasBatch = preparing !== null || stagedFiles.length > 0
+  // Once a shoot is staged, the hero dithers its first frame: your photos, in ink.
+  const heroSrc = ready.find((f) => f.thumbUrl)?.thumbUrl
 
+  // dragenter/dragleave also fire when crossing child elements, so count depth instead of trusting one leave.
+  const dragDepth = useRef(0)
   const dropHandlers = {
     onClick: () => !busy && inputRef.current?.click(),
-    onDragEnter: (e: React.DragEvent) => { e.preventDefault(); if (!busy) setIsDragging(true) },
-    onDragLeave: (e: React.DragEvent) => { e.preventDefault(); setIsDragging(false) },
+    onDragEnter: (e: React.DragEvent) => {
+      e.preventDefault()
+      dragDepth.current++
+      if (!busy) setIsDragging(true)
+    },
+    onDragLeave: (e: React.DragEvent) => {
+      e.preventDefault()
+      dragDepth.current = Math.max(0, dragDepth.current - 1)
+      if (dragDepth.current === 0) setIsDragging(false)
+    },
     onDragOver: (e: React.DragEvent) => e.preventDefault(),
     onDrop: (e: React.DragEvent) => {
       e.preventDefault()
+      dragDepth.current = 0
       setIsDragging(false)
-      if (e.dataTransfer.files.length > 0) addFiles(e.dataTransfer.files)
+      if (!busy && e.dataTransfer.files.length > 0) addFiles(e.dataTransfer.files)
     },
   }
 
+  const label = 'font-mono text-[11px] uppercase tracking-[0.16em] text-dim'
+
   return (
-    <div className="space-y-8">
-      {/* Hero: what PhotoCull does. Shrinks once a batch is in progress. */}
-      <div className={`text-center max-w-2xl mx-auto transition-all duration-500 ${hasBatch ? 'space-y-2' : 'space-y-4'}`}>
-        {!hasBatch && (
-          <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full border border-white/[0.06] bg-white/[0.03] text-[11px] font-mono text-neutral-500 tracking-wide">
-            <Lock className="w-3 h-3 text-emerald-400" strokeWidth={2} />
-            Private · photos are analyzed, never stored
-          </div>
-        )}
-        <h1
-          className={`font-bold tracking-tight text-white leading-[1.05] transition-all duration-500 ${
-            hasBatch ? 'text-3xl sm:text-4xl' : 'text-5xl sm:text-6xl'
+    <div className="space-y-12">
+      {/* Hero and drop zone in one: click or drop a shoot on the landscape. With a shoot staged it
+          dithers the first frame and takes more photos. Dragging over it resolves the dots. */}
+      <div
+        {...dropHandlers}
+        role="button"
+        tabIndex={busy ? -1 : 0}
+        onKeyDown={(e) => {
+          if ((e.key === 'Enter' || e.key === ' ') && !busy) {
+            e.preventDefault()
+            inputRef.current?.click()
+          }
+        }}
+        aria-disabled={busy}
+        aria-label={hasBatch ? 'Add more photos' : 'Choose photos to analyze'}
+        className={`group relative outline-offset-4 transition-[outline-color] duration-150 focus-visible:outline-2 focus-visible:outline-white ${
+          busy ? 'cursor-not-allowed' : 'cursor-pointer'
+        } ${isDragging ? 'outline-2 outline-accent' : ''}`}
+      >
+        <DitherField
+          key={heroSrc ?? 'landscape'}
+          src={heroSrc}
+          resolveOnHover
+          resolved={isDragging}
+          className={`w-full transition-[aspect-ratio] duration-500 ${
+            hasBatch ? 'aspect-[3/1] sm:aspect-[21/5]' : 'aspect-[4/3] sm:aspect-[2/1] lg:aspect-[21/8]'
           }`}
         >
-          Find your keepers{' '}
-          <span className="bg-gradient-to-r from-violet-300 via-fuchsia-300 to-purple-400 bg-clip-text text-transparent">
-            in seconds.
-          </span>
-        </h1>
-        {!hasBatch && (
-          <p className="text-neutral-500 text-base max-w-lg mx-auto leading-relaxed">
-            PhotoCull flags blurry, over- and under-exposed shots so you only review the photos worth keeping.
-          </p>
-        )}
+          {/* Call to action set in solid ink blocks, so it reads over any part of the image. */}
+          <div className={`pointer-events-none absolute inset-0 flex flex-col justify-end p-4 sm:p-6 ${busy ? 'opacity-0' : ''}`}>
+            {hasBatch ? (
+              <span className="inline-flex items-center gap-2 self-start bg-well px-4 py-2.5 text-[14px] font-medium text-white transition-colors group-hover:bg-white group-hover:text-black">
+                <Plus className="h-4 w-4" strokeWidth={1.75} />
+                {isDragging ? 'Release to add' : 'Add more photos'}
+              </span>
+            ) : (
+              <div className="flex flex-col gap-3 sm:flex-row sm:items-end sm:justify-between">
+                <p className="self-start bg-well px-4 py-2 font-display text-3xl font-bold tracking-tight text-white sm:text-5xl">
+                  {isDragging ? 'Release to add.' : 'Drop a shoot here.'}
+                </p>
+                <div className="flex items-stretch self-start sm:self-auto">
+                  <span className="hidden items-center bg-well px-4 text-[13px] text-neutral-400 sm:flex">JPG or PNG, up to 25 MB</span>
+                  <span className="flex items-center gap-2 bg-white px-5 py-3 text-[14px] font-semibold text-black transition-colors group-hover:bg-accent group-hover:text-white">
+                    Browse files
+                    <ArrowRight className="h-4 w-4 transition-transform duration-150 group-hover:translate-x-0.5" strokeWidth={2} />
+                  </span>
+                </div>
+              </div>
+            )}
+          </div>
+        </DitherField>
       </div>
 
-      {!hasBatch && <SampleTiles />}
+      {/* Headline: editorial, asymmetric */}
+      {hasBatch ? (
+        <h1 className="font-display text-4xl sm:text-5xl font-bold tracking-tight leading-none">
+          Ready to cull<span className="text-accent-ink">.</span>
+        </h1>
+      ) : (
+        <section className="grid items-end gap-8 lg:grid-cols-[1.5fr_1fr]">
+          <h1 className="font-display text-6xl sm:text-7xl lg:text-[6.5rem] font-bold tracking-[-0.03em] leading-[0.92]">
+            Find your
+            <br />
+            keepers<span className="text-accent-ink">.</span>
+          </h1>
+          <div className="space-y-5 lg:pb-3">
+            <p className="max-w-md text-[17px] leading-relaxed text-neutral-300">
+              PhotoCull reads every frame for blur, exposure and subject, stacks the near-duplicates, and leaves the
+              final call to you. Photos are analyzed in memory and never stored.
+            </p>
+          </div>
+        </section>
+      )}
 
       {/* Hidden file input */}
       <input
@@ -199,51 +262,44 @@ export function UploadView({ onAnalyzed, tuning }: UploadViewProps) {
         }}
       />
 
-      {/* Error banner */}
+      {/* Error */}
       {error && (
-        <div className="flex items-center gap-3 px-4 py-3 rounded-xl border border-red-400/20 bg-red-500/[0.06] text-red-300 text-[13px]">
-          <AlertCircle className="w-4 h-4 flex-shrink-0" strokeWidth={1.5} />
+        <div className="flex items-center gap-3 border border-red-400/30 px-4 py-3 text-[14px] text-red-300">
+          <AlertCircle className="h-4 w-4 shrink-0" strokeWidth={1.5} />
           <span className="flex-1">{error}</span>
-          <button onClick={() => setError(null)} aria-label="Dismiss error" className="p-1 rounded hover:bg-red-500/10 cursor-pointer">
-            <X className="w-3.5 h-3.5" strokeWidth={1.5} />
+          <button onClick={() => setError(null)} aria-label="Dismiss error" className="p-1 hover:text-red-200 cursor-pointer">
+            <X className="h-4 w-4" strokeWidth={1.5} />
           </button>
         </div>
       )}
 
-      {/* Batch summary, progress and the Analyze action */}
+      {/* Batch: count, preset, Analyze */}
       {hasBatch && (
-        <div className="rounded-2xl border border-white/[0.06] bg-white/[0.02] p-6 space-y-6">
+        <section className="space-y-8">
           {preparing ? (
             <ProgressBar label="Preparing photos…" done={preparing.done} total={preparing.total} />
           ) : analyzing ? (
             <ProgressBar label="Analyzing photos…" done={analyzing.done} total={analyzing.total} />
           ) : (
-            <div className="flex flex-wrap items-center gap-4">
-              <div className="flex items-center justify-center w-11 h-11 rounded-xl border border-white/[0.06] bg-white/[0.03]">
-                <Images className="w-5 h-5 text-neutral-400" strokeWidth={1.5} />
+            <div className="flex flex-wrap items-end justify-between gap-4 border-b border-line pb-6">
+              <div>
+                <p className="font-display text-5xl font-bold tracking-tight">
+                  {ready.length} <span className="text-neutral-500">photo{ready.length !== 1 && 's'}</span>
+                </p>
+                <p className="mt-1 font-mono text-[12px] text-neutral-500">{formatSize(readyBytes)} total</p>
               </div>
-              <div className="flex-1 min-w-0">
-                <p className="text-base font-semibold text-white">{plural(ready.length)} ready</p>
-                <p className="text-[11px] font-mono text-neutral-600">{formatSize(readyBytes)} total</p>
-              </div>
-              <button
-                onClick={clearAll}
-                className="text-[11px] font-mono text-neutral-600 hover:text-red-400 transition-colors cursor-pointer tracking-wide uppercase"
-              >
+              <button onClick={clearAll} className={`${label} hover:text-red-400 transition-colors cursor-pointer`}>
                 Clear all
               </button>
             </div>
           )}
 
-          {/* Scene preset the batch will be analyzed with */}
           {catalog && (
-            <div className="space-y-2.5 pt-1 border-t border-white/[0.04]">
-              <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1 pt-4">
-                <p className="text-[11px] font-mono uppercase tracking-wider text-neutral-500">Scene preset</p>
-                <p className="text-[11px] text-neutral-600">
-                  {preset
-                    ? preset.description
-                    : 'Custom settings from Detection tuning. Pick a preset to replace them.'}
+            <div className="space-y-3">
+              <div className="flex flex-wrap items-baseline gap-x-4 gap-y-1">
+                <p className={label}>Scene preset</p>
+                <p className="text-[13px] text-neutral-500">
+                  {preset ? preset.description : 'Custom settings from Detection tuning. Pick a preset to replace them.'}
                 </p>
               </div>
               <PresetChips
@@ -259,178 +315,57 @@ export function UploadView({ onAnalyzed, tuning }: UploadViewProps) {
             <button
               onClick={analyze}
               disabled={ready.length === 0 || busy}
-              className="w-full flex items-center justify-center gap-2.5 px-8 py-4 rounded-2xl text-base font-semibold text-black bg-gradient-to-r from-violet-400 to-fuchsia-400 hover:from-violet-300 hover:to-fuchsia-300 shadow-lg shadow-violet-500/25 hover:shadow-violet-500/40 transition-all duration-300 cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed disabled:shadow-none"
+              className="group flex w-full items-center justify-between bg-accent px-6 py-5 text-left text-white transition-colors duration-150 hover:bg-accent-ink cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
             >
-              <Sparkles className={`w-5 h-5 ${analyzing ? 'animate-pulse' : ''}`} strokeWidth={1.75} />
-              {analyzing ? 'Analyzing…' : `Analyze ${plural(ready.length)}`}
-              {catalog && (
-                <span className="font-normal text-black/60">· {preset ? preset.label : 'Custom'}</span>
-              )}
+              <span className="font-display text-2xl font-bold tracking-tight">
+                {analyzing ? 'Analyzing…' : `Analyze ${plural(ready.length)}`}
+              </span>
+              <span className="flex items-center gap-3 font-mono text-[12px] uppercase tracking-[0.14em] text-white/75">
+                {catalog && (preset ? preset.label : 'Custom')}
+                <ArrowRight className="h-5 w-5 transition-transform duration-150 group-hover:translate-x-1" strokeWidth={1.75} />
+              </span>
             </button>
           )}
 
           {skipped.length > 0 && !preparing && (
             <div className="space-y-2">
               <button
-                onClick={() => setShowSkipped((s) => !s)}
-                className="flex items-center gap-1.5 text-[11px] font-mono text-red-400/80 hover:text-red-300 cursor-pointer"
+                onClick={() => setShowSkipped((v) => !v)}
+                className="flex items-center gap-1.5 font-mono text-[12px] text-red-400/80 hover:text-red-300 cursor-pointer"
               >
-                <ChevronDown className={`w-3 h-3 transition-transform ${showSkipped ? 'rotate-180' : ''}`} strokeWidth={1.5} />
+                <ChevronDown className={`h-3.5 w-3.5 transition-transform ${showSkipped ? 'rotate-180' : ''}`} strokeWidth={1.5} />
                 {plural(skipped.length, 'file')} skipped
               </button>
               {showSkipped && (
-                <ul className="space-y-1 pl-4">
+                <ul className="space-y-1 pl-5">
                   {skipped.map((f) => (
-                    <li key={f.id} className="flex gap-3 text-[11px] font-mono">
-                      <span className="text-neutral-400 truncate">{f.fileName}</span>
-                      <span className="text-red-400/80 flex-shrink-0">{f.error ?? 'Error'}</span>
+                    <li key={f.id} className="flex gap-3 font-mono text-[12px]">
+                      <span className="truncate text-neutral-400">{f.fileName}</span>
+                      <span className="shrink-0 text-red-400/80">{f.error ?? 'Error'}</span>
                     </li>
                   ))}
                 </ul>
               )}
             </div>
           )}
-        </div>
+        </section>
       )}
 
-      {/* Drop zone: one line before a batch, a slim "add more" bar after. The whole box is clickable. */}
-      <div
-        {...dropHandlers}
-        role="button"
-        tabIndex={busy ? -1 : 0}
-        onKeyDown={(e) => {
-          if ((e.key === 'Enter' || e.key === ' ') && !busy) {
-            e.preventDefault()
-            inputRef.current?.click()
-          }
-        }}
-        aria-disabled={busy}
-        aria-label={hasBatch ? 'Add more photos' : 'Choose photos to analyze'}
-        className={`group relative rounded-2xl border border-dashed transition-all duration-300 ${
-          busy ? 'opacity-40 cursor-not-allowed' : 'cursor-pointer'
-        } ${
-          isDragging
-            ? 'border-violet-400/60 bg-violet-500/[0.08] scale-[1.005]'
-            : 'border-white/[0.1] bg-white/[0.015] hover:border-white/[0.2] hover:bg-white/[0.03]'
-        }`}
-      >
-        {hasBatch ? (
-          <div className="flex items-center justify-center gap-2 py-3 px-6 pointer-events-none text-[13px] text-neutral-500 group-hover:text-neutral-200 transition-colors">
-            <Plus className="w-4 h-4" strokeWidth={1.75} />
-            Add more photos
-          </div>
-        ) : (
-          <div className="flex flex-col sm:flex-row items-center justify-center gap-x-4 gap-y-3 py-8 px-6 pointer-events-none">
-            <div
-              className={`flex items-center justify-center w-10 h-10 rounded-xl border transition-colors duration-300 ${
-                isDragging ? 'border-violet-400/40 bg-violet-500/10' : 'border-white/[0.08] bg-white/[0.03]'
-              }`}
-            >
-              <Upload
-                className={`w-5 h-5 transition-colors ${isDragging ? 'text-violet-300' : 'text-neutral-400 group-hover:text-white'}`}
-                strokeWidth={1.5}
-              />
-            </div>
-            <p className="text-base text-neutral-300">
-              {isDragging ? 'Release to add your photos' : 'Drop photos or'}
-            </p>
-            {!isDragging && (
-              <span className="px-5 py-2 rounded-full bg-white text-black text-sm font-semibold transition-transform duration-300 group-hover:scale-105">
-                Browse
-              </span>
-            )}
-            <span className="sm:ml-4 text-[11px] font-mono text-neutral-600 tracking-wide">
-              JPG · PNG · ≤ 25 MB
-            </span>
-          </div>
-        )}
-      </div>
-
-      {/* How it works */}
+      {/* How it works: three columns divided by rules */}
       {!hasBatch && (
-        <ol className="flex flex-wrap items-center justify-center gap-x-3 gap-y-2 text-[12px] text-neutral-500">
-          {['Drop a shoot', 'Pick a scene', 'Keep the sharp ones'].map((step, i) => (
-            <li key={step} className="flex items-center gap-3">
-              {i > 0 && <ArrowRight className="w-3.5 h-3.5 text-neutral-700" strokeWidth={1.5} aria-hidden />}
-              <span className="flex items-center gap-2">
-                <span className="flex items-center justify-center w-5 h-5 rounded-full border border-white/[0.1] text-[10px] font-mono text-neutral-400">
-                  {i + 1}
-                </span>
-                {step}
-              </span>
+        <ul className="grid border-t border-line sm:grid-cols-3">
+          {[
+            ['Drop a shoot', 'Hundreds of frames at once. Nothing leaves memory.'],
+            ['Pick a scene', 'Portrait, concert, landscape: presets tune what counts as soft or dark.'],
+            ['Keep the sharp ones', 'Pick, reject and rate from the keyboard; stacks fold the bursts away.'],
+          ].map(([title, text], i) => (
+            <li key={title} className={`space-y-2 py-6 sm:px-6 ${i > 0 ? 'border-t sm:border-t-0 sm:border-l border-line' : 'sm:pl-0'}`}>
+              <p className="font-display text-xl font-bold tracking-tight">{title}</p>
+              <p className="text-[14px] leading-relaxed text-neutral-500">{text}</p>
             </li>
           ))}
-        </ol>
+        </ul>
       )}
-    </div>
-  )
-}
-
-/* ---------------- Sample result tiles ---------------- */
-
-interface Sample {
-  label: string
-  pill: string
-  /** Background of the stand-in "photo". */
-  scene: string
-  /** Extra classes on the subject layer (blur, washed out…). */
-  subject: string
-  tilt: string
-}
-
-// Decorative stand-ins (no real photos) wearing the same tags the gallery uses.
-const SAMPLES: Sample[] = [
-  {
-    label: '✓ Sharp',
-    pill: 'bg-emerald-400/[0.12] text-emerald-300 border-emerald-400/25',
-    scene: 'from-indigo-500/50 via-violet-500/30 to-fuchsia-500/40',
-    subject: '',
-    tilt: '-rotate-3',
-  },
-  {
-    label: `${ISSUE_META.blurry.icon} ${ISSUE_META.blurry.label}`,
-    pill: `${ISSUE_META.blurry.bgColor} ${ISSUE_META.blurry.color} ${ISSUE_META.blurry.borderColor}`,
-    scene: 'from-rose-500/40 via-purple-500/30 to-sky-500/30',
-    subject: 'blur-[5px]',
-    tilt: '-rotate-1 translate-y-2',
-  },
-  {
-    label: `${ISSUE_META.overexposed.icon} ${ISSUE_META.overexposed.label}`,
-    pill: `${ISSUE_META.overexposed.bgColor} ${ISSUE_META.overexposed.color} ${ISSUE_META.overexposed.borderColor}`,
-    scene: 'from-amber-100/80 via-white/70 to-amber-200/60',
-    subject: 'opacity-30',
-    tilt: 'rotate-1 translate-y-2',
-  },
-  {
-    label: `${ISSUE_META.underexposed.icon} ${ISSUE_META.underexposed.label}`,
-    pill: `${ISSUE_META.underexposed.bgColor} ${ISSUE_META.underexposed.color} ${ISSUE_META.underexposed.borderColor}`,
-    scene: 'from-slate-900 via-slate-950 to-black',
-    subject: 'opacity-20',
-    tilt: 'rotate-3',
-  },
-]
-
-function SampleTiles() {
-  return (
-    <div aria-hidden className="flex justify-center gap-3 sm:gap-5 select-none">
-      {SAMPLES.map((s) => (
-        <div
-          key={s.label}
-          className={`relative w-[22%] max-w-[150px] aspect-[4/5] rounded-xl overflow-hidden border border-white/[0.08] shadow-xl shadow-black/40 bg-gradient-to-br ${s.scene} ${s.tilt} transition-transform duration-500 hover:rotate-0 hover:-translate-y-1`}
-        >
-          {/* Stand-in subject: a head-and-shoulders silhouette over a horizon */}
-          <div className={`absolute inset-0 ${s.subject}`}>
-            <div className="absolute inset-x-0 bottom-0 h-1/3 bg-black/25" />
-            <div className="absolute left-1/2 -translate-x-1/2 top-[28%] w-[34%] aspect-square rounded-full bg-white/70" />
-            <div className="absolute left-1/2 -translate-x-1/2 bottom-0 w-[64%] h-[34%] rounded-t-full bg-white/60" />
-          </div>
-          <span
-            className={`absolute top-2 left-2 inline-flex items-center gap-1 text-[8px] sm:text-[9px] font-mono font-semibold uppercase tracking-[0.1em] px-1.5 sm:px-2 py-0.5 rounded-full border bg-black/40 ${s.pill}`}
-          >
-            {s.label}
-          </span>
-        </div>
-      ))}
     </div>
   )
 }

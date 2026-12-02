@@ -21,9 +21,9 @@ export function ProgressBar({ label, done, total }: ProgressBarProps) {
           {done} / {total} · {pct}%
         </p>
       </div>
-      <div className="h-2 w-full rounded-full bg-white/[0.06] overflow-hidden">
+      <div className="h-2 w-full bg-white/[0.06] overflow-hidden">
         <div
-          className="h-full rounded-full bg-gradient-to-r from-violet-400 to-fuchsia-400 transition-[width] duration-300 ease-out"
+          className="h-full bg-accent transition-[width] duration-300 ease-out"
           style={{ width: `${pct}%` }}
         />
       </div>

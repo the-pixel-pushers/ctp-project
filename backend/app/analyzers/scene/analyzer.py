@@ -8,11 +8,13 @@ Pixel metrics (independent of the user's tuning, so suggestions mean the same un
   Laplacian variance < 80). High for out-of-focus crowds and panning streaks behind sports subjects.
 - `face_width`: width of the largest detected face as a share of the frame width (0 when none).
   People shoots show a clear face (>= 5% wide) in most frames; sport, concert, birds and landscapes
-  rarely do. Reads the shared `PreparedImage.faces` (YuNet), so the blur face override reuses it.
+  rarely do. `face_count`: faces at least 5% of the frame wide. Both read the shared
+  `PreparedImage.faces` (YuNet), so the blur face override reuses it.
 
 EXIF metrics, only when the file carries them (camera originals; web downloads are usually
 stripped): `exif_exposure_time` (s), `exif_f_number`, `exif_iso`, `exif_focal_length` (mm),
-`exif_focal_length_35mm`, `exif_subject_distance` (m), `exif_macro_lens` (1.0).
+`exif_focal_length_35mm`, `exif_subject_distance` (m), `exif_macro_lens` (1.0),
+`exif_capture_time` (DateTimeOriginal, epoch seconds with the camera clock read as UTC).
 
 Calibrated on the user's test folders (landscapes, birds, concert, sport); see `app/suggest.py`.
 """
@@ -22,7 +24,7 @@ import numpy as np
 
 from app.analyzers.base import AnalysisResult, Analyzer
 from app.analyzers.blur.analyzer import grid_shape, tile_stats
-from app.imaging import PreparedImage
+from app.imaging import MIN_FACE_WIDTH, PreparedImage
 
 DARK_VALUE = 0.15
 VIVID_VALUE = 0.6
@@ -46,6 +48,7 @@ class SceneAnalyzer(Analyzer):
             ),
             "soft_texture_share": round(soft_texture_share(image.gray), 4),
             "face_width": round(face_width(image), 4),
+            "face_count": float(face_count(image)),
             **{f"exif_{key}": round(v, 6) for key, v in image.exif.items()},
         }
         return AnalysisResult(flag="OK", score=1.0, metrics=metrics)
@@ -55,6 +58,12 @@ def face_width(image: PreparedImage) -> float:
     """Largest detected face width as a share of the frame width; 0.0 when there is no face."""
     width = image.proxy.shape[1]
     return max((f.width / width for f in image.faces), default=0.0) if width else 0.0
+
+
+def face_count(image: PreparedImage) -> int:
+    """Faces at least `MIN_FACE_WIDTH` of the frame wide (smaller hits are background people)."""
+    width = image.proxy.shape[1]
+    return sum(f.width / width >= MIN_FACE_WIDTH for f in image.faces) if width else 0
 
 
 def soft_texture_share(gray: np.ndarray) -> float:

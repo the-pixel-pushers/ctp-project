@@ -3,6 +3,7 @@ decoded, resized and converted to grayscale at most once per upload."""
 
 import logging
 import threading
+from datetime import UTC, datetime
 from functools import cached_property
 from io import BytesIO
 from pathlib import Path
@@ -210,6 +211,7 @@ _TAGS = {
     0x9206: "subject_distance",  # metres
 }
 _LENS_MODEL = 0xA434
+_DATETIME_ORIGINAL = 0x9003  # "YYYY:MM:DD HH:MM:SS", camera wall-clock time
 
 
 def _as_float(value: object) -> float | None:
@@ -224,8 +226,9 @@ def _as_float(value: object) -> float | None:
 
 def read_exif(data: bytes) -> dict[str, float]:
     """Camera settings from a JPEG/PNG's EXIF, keyed as in `_TAGS` (plus `macro_lens` = 1.0 when the
-    lens model says macro). Only present, positive values are returned. Never raises: files
-    without EXIF (or with broken EXIF) give {}. Web downloads are usually stripped."""
+    lens model says macro, and `capture_time` from DateTimeOriginal). Only present, positive values
+    are returned. Never raises: files without EXIF (or with broken EXIF) give {}. Web downloads
+    are usually stripped."""
     try:
         with Image.open(BytesIO(data)) as img:  # reads the header only, not the pixels
             exif = img.getexif()
@@ -236,4 +239,18 @@ def read_exif(data: bytes) -> dict[str, float]:
     lens = tags.get(_LENS_MODEL)
     if isinstance(lens, str) and "macro" in lens.lower():
         out["macro_lens"] = 1.0
+    if (taken := _capture_time(tags.get(_DATETIME_ORIGINAL))) is not None:
+        out["capture_time"] = taken
     return out
+
+
+def _capture_time(value: object) -> float | None:
+    """EXIF DateTimeOriginal as seconds since the epoch, reading the camera's wall clock as UTC
+    (EXIF has no time zone), so the frontend shows the time the camera displayed."""
+    if not isinstance(value, str):
+        return None
+    try:
+        taken = datetime.strptime(value.strip("\x00 "), "%Y:%m:%d %H:%M:%S")
+    except ValueError:
+        return None
+    return taken.replace(tzinfo=UTC).timestamp()

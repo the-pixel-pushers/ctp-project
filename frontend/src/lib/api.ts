@@ -108,13 +108,17 @@ export async function suggestPreset(photos: Pick<Photo, 'flags' | 'metrics'>[]):
   return res.json()
 }
 
-export type AnalysisFields = Pick<Photo, 'issues' | 'flags' | 'metrics' | 'category' | 'categoryConfidence'>
+export type AnalysisFields = Pick<
+  Photo,
+  'issues' | 'flags' | 'scores' | 'metrics' | 'category' | 'categoryConfidence'
+>
 
 /** The analysis-derived Photo fields, shared by first analysis and re-analysis. */
 export function analysisFields(analyses: Record<string, AnalysisOut>): AnalysisFields {
   return {
     issues: issuesFromAnalyses(analyses),
     flags: Object.fromEntries(Object.entries(analyses).map(([name, a]) => [name, a.flag ?? 'ERROR'])),
+    scores: Object.fromEntries(Object.entries(analyses).map(([name, a]) => [name, a.score])),
     metrics: Object.fromEntries(Object.entries(analyses).map(([name, a]) => [name, a.metrics ?? {}])),
     ...categoryFromAnalyses(analyses),
   }

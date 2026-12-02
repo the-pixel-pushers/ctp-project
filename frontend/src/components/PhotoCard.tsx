@@ -1,8 +1,7 @@
-import { memo, useEffect, useRef, useState, type PointerEvent } from 'react'
-import { Check, Download, Heart, Trash2 } from 'lucide-react'
-import { ISSUE_META, type Photo } from '../lib/photos'
+import { memo, useEffect, useRef, useState, type MouseEvent, type PointerEvent, type ReactNode } from 'react'
+import { Ban, Check, Download, Flag, Layers, Trash2 } from 'lucide-react'
+import type { Photo } from '../lib/photos'
 import { UNCATEGORIZED, categoryLabel } from '../lib/categories'
-import { CategoryIcon } from './CategoryIcon'
 
 /** How long a press must last before it opens the preview instead of selecting. */
 const HOLD_MS = 550
@@ -11,36 +10,67 @@ const RING_DELAY_MS = 150
 /** Moving further than this (px) during a press counts as a scroll/drag, not a hold. */
 const HOLD_SLOP = 8
 
+/** Set when this card is the cover of a collapsed stack. */
+export interface StackInfo {
+  id: string
+  count: number
+  /** Thumbnails of the frames under the cover (up to two), drawn as prints peeking out behind it. */
+  under: string[]
+}
+
+/** Poses of the prints under a stack's cover: at rest, and fanned out on hover. Index 0 sits just under the cover. */
+const UNDER_POSES = [
+  'scale-[0.96] rotate-[3deg] translate-x-[5px] -translate-y-[3px] group-hover:rotate-[6deg] group-hover:translate-x-[12px]',
+  'scale-[0.92] -rotate-[4deg] -translate-x-[5px] -translate-y-[5px] group-hover:-rotate-[7deg] group-hover:-translate-x-[12px]',
+]
+
 interface PhotoCardProps {
   photo: Photo
   selected: boolean
+  /** Keyboard cursor: arrows move it, P/X/1-5 act on it. */
+  focused: boolean
   /** True when at least one photo is selected — checkboxes stay visible. */
   selectionMode: boolean
-  /** Callbacks take the photo id so the parent can pass stable functions (cards are memoized). */
-  onToggleSelect: (id: string, shiftKey: boolean) => void
-  onToggleLike: (id: string) => void
+  stack?: StackInfo
+  /** "2/6" when shown inside an expanded stack. */
+  stackPosition?: string
+  /** Callbacks take ids so the parent can pass stable functions (cards are memoized). */
+  onToggleSelect: (id: string, e: MouseEvent) => void
+  onTogglePick: (id: string) => void
+  onToggleReject: (id: string) => void
   onDiscard: (id: string) => void
   onDownload: (id: string) => void
   /** Press-and-hold: show this photo full size until the pointer is released. */
   onPeek: (id: string) => void
+  onToggleStack: (stackId: string) => void
 }
 
-// Memoized: with hundreds of cards, liking or selecting one photo must not re-render the rest.
+/**
+ * A frame on the contact sheet. The image carries only what's in it (the subject); everything about
+ * the photographer's decision lives in the caption underneath or in the frame's outline, so the
+ * photo itself stays clean. A collapsed stack is a small pile of prints: the frames under the cover
+ * peek out at an angle and fan out on hover.
+ */
 export const PhotoCard = memo(function PhotoCard({
   photo,
   selected,
+  focused,
   selectionMode,
+  stack,
+  stackPosition,
   onToggleSelect,
-  onToggleLike,
+  onTogglePick,
+  onToggleReject,
   onDiscard,
   onDownload,
   onPeek,
+  onToggleStack,
 }: PhotoCardProps) {
   const [isHovered, setIsHovered] = useState(false)
-  const hasIssues = photo.issues.length > 0
+  const picked = photo.status === 'picked'
+  const rejected = photo.status === 'rejected'
   const showCheckbox = selected || selectionMode || isHovered
-  // "Uncategorized" isn't worth a pill on every card; it's still a group/filter in the gallery.
-  const showCategory = photo.category !== null && photo.category !== UNCATEGORIZED
+  const subject = photo.category && photo.category !== UNCATEGORIZED ? photo.category : null
 
   /* ---------------- Press and hold to preview ---------------- */
 
@@ -48,7 +78,6 @@ export const PhotoCard = memo(function PhotoCard({
   const holdStart = useRef<{ x: number; y: number } | null>(null)
   // Set once a hold opened the preview, so the click fired on release doesn't toggle selection.
   const held = useRef(false)
-  // Drives the progress ring; React skips the re-render when it's already false (plain clicks).
   const [holding, setHolding] = useState(false)
 
   const cancelHold = () => {
@@ -62,7 +91,6 @@ export const PhotoCard = memo(function PhotoCard({
 
   const onPointerDown = (e: PointerEvent<HTMLDivElement>) => {
     held.current = false
-    // Buttons on the card (select, like, download, delete) keep their own behaviour.
     if (e.button !== 0 || (e.target as Element).closest('button')) return
     cancelHold()
     holdStart.current = { x: e.clientX, y: e.clientY }
@@ -80,179 +108,207 @@ export const PhotoCard = memo(function PhotoCard({
     if (start && Math.hypot(e.clientX - start.x, e.clientY - start.y) > HOLD_SLOP) cancelHold()
   }
 
+  // Frame outline, drawn inside the frame: selection (white) > pick (orange) > keyboard focus (thin white).
+  const outline = selected
+    ? 'outline-2 -outline-offset-2 outline-white'
+    : picked
+      ? 'outline-2 -outline-offset-2 outline-accent'
+      : focused
+        ? 'outline-1 -outline-offset-1 outline-white/80'
+        : 'outline-0 outline-transparent'
+
   return (
     <div
-      // Off-screen cards skip layout and paint entirely.
-      style={{ contentVisibility: 'auto', containIntrinsicSize: 'auto 240px' }}
-      className={`group relative overflow-hidden transition-shadow duration-300 cursor-pointer rounded-xl select-none [-webkit-touch-callout:none] ${
-        selected
-          ? 'ring-2 ring-violet-400 ring-offset-2 ring-offset-[#0a0a0a]'
-          : hasIssues ? 'ring-1 ring-white/[0.04]' : ''
-      }`}
+      data-photo-id={photo.id}
+      // Off-screen cards skip layout and paint. Stacks opt out: paint containment would clip the
+      // prints fanning out past the frame. scroll-margin keeps keyboard focus off the edges.
+      style={stack ? undefined : { contentVisibility: 'auto', containIntrinsicSize: 'auto 260px' }}
+      className={`group relative select-none scroll-my-24 ${stack ? 'hover:z-10' : ''}`}
       onMouseEnter={() => setIsHovered(true)}
       onMouseLeave={() => setIsHovered(false)}
-      onPointerDown={onPointerDown}
-      onPointerMove={onPointerMove}
-      onPointerUp={cancelHold}
-      onPointerLeave={cancelHold}
-      onPointerCancel={cancelHold}
-      // Long-press on touch would otherwise open the browser's image menu.
-      onContextMenu={(e) => { if (holdStart.current || held.current) e.preventDefault() }}
-      onClick={(e) => {
-        if (held.current) { held.current = false; return }
-        onToggleSelect(photo.id, e.shiftKey)
-      }}
-      onDoubleClick={(e) => { e.preventDefault(); onToggleLike(photo.id) }}
     >
-      {/* Image */}
-      <div className="relative overflow-hidden aspect-[3/2]">
-        <img
-          src={photo.thumbUrl}
-          alt={photo.fileName}
-          loading="lazy"
-          decoding="async"
-          draggable={false}
-          className={`w-full h-full object-cover transition-transform duration-300 ease-out ${
-            isHovered ? 'scale-[1.08]' : 'scale-100'
-          } ${selected ? 'scale-[0.97]' : ''}`}
-        />
+      <div className="relative">
+        {/* Stack: the frames under the cover, bottom print first so the cover paints on top. */}
+        {stack &&
+          stack.under
+            .map((url, i) => (
+              <div
+                key={i}
+                aria-hidden
+                className={`absolute inset-0 overflow-hidden bg-well ring-1 ring-black/70 shadow-[0_1px_6px_rgba(0,0,0,0.5)] transition-transform duration-200 ease-out ${UNDER_POSES[i]}`}
+              >
+                <img src={url} alt="" loading="lazy" decoding="async" draggable={false} className="h-full w-full object-cover brightness-50" />
+              </div>
+            ))
+            .reverse()}
 
-        {/* Vignette */}
-        <div className="absolute inset-0 bg-gradient-to-t from-black/60 via-black/0 to-black/20" />
-
-        {/* Hover / selected overlay */}
+        {/* Frame */}
         <div
-          className={`absolute inset-0 transition-opacity duration-300 ${
-            selected ? 'bg-violet-500/15 opacity-100' : 'bg-black/30'
-          } ${selected || isHovered ? 'opacity-100' : 'opacity-0'}`}
-        />
+          className={`relative aspect-[3/2] overflow-hidden bg-well cursor-pointer outline transition-[outline-color] duration-150 [-webkit-touch-callout:none] ${
+            stack ? 'shadow-[0_1px_6px_rgba(0,0,0,0.5)]' : ''
+          } ${outline}`}
+          onPointerDown={onPointerDown}
+          onPointerMove={onPointerMove}
+          onPointerUp={cancelHold}
+          onPointerLeave={cancelHold}
+          onPointerCancel={cancelHold}
+          onContextMenu={(e) => {
+            if (holdStart.current || held.current) e.preventDefault()
+          }}
+          onClick={(e) => {
+            if (held.current) {
+              held.current = false
+              return
+            }
+            onToggleSelect(photo.id, e)
+          }}
+          onDoubleClick={(e) => {
+            e.preventDefault()
+            onTogglePick(photo.id)
+          }}
+        >
+          <img
+            src={photo.thumbUrl}
+            alt={photo.fileName}
+            loading="lazy"
+            decoding="async"
+            draggable={false}
+            className={`h-full w-full object-cover transition-[opacity,filter] duration-200 ${rejected ? 'opacity-30 grayscale' : ''}`}
+          />
 
-        {/* Press-and-hold progress ring: draws clockwise 12 → 3 → 6 → 9 → 12, closing as the preview opens */}
-        {holding && (
-          <div
-            className="absolute inset-0 z-20 flex items-center justify-center pointer-events-none"
-            style={{ animation: `hold-ring-in 120ms ease-out ${RING_DELAY_MS}ms both` }}
-          >
-            {/* rotate(-90°) moves the stroke's start from 3 o'clock to 12; it then runs clockwise */}
-            <svg viewBox="0 0 48 48" className="w-14 h-14 -rotate-90 drop-shadow-[0_0_6px_rgba(0,0,0,0.6)]">
-              <circle cx="24" cy="24" r="20" fill="rgba(0,0,0,0.35)" stroke="rgba(255,255,255,0.18)" strokeWidth="3" />
-              <circle
-                cx="24"
-                cy="24"
-                r="20"
-                fill="none"
-                stroke="white"
-                strokeWidth="3"
-                strokeLinecap="round"
-                pathLength={100}
-                strokeDasharray="100"
-                style={{
-                  animation: `hold-sweep ${HOLD_MS - RING_DELAY_MS}ms ease-in-out ${RING_DELAY_MS}ms both`,
-                }}
-              />
-            </svg>
-          </div>
-        )}
+          {/* Hover dim keeps the controls legible; nothing else is drawn on the photo. */}
+          <div className={`absolute inset-0 bg-black/30 transition-opacity duration-150 ${isHovered ? 'opacity-100' : 'opacity-0'}`} />
 
-        {/* Issue pills — top left, always visible */}
-        <div className="absolute top-2.5 left-2.5 z-20 flex flex-wrap gap-1 pr-24">
-          {hasIssues ? (
-            photo.issues.map((issue) => {
-              const meta = ISSUE_META[issue]
-              return (
-                <span
-                  key={issue}
-                  className={`inline-flex items-center gap-1 text-[9px] font-mono font-semibold uppercase tracking-[0.12em] px-2 py-0.5 rounded-full border ${meta.bgColor} ${meta.color} ${meta.borderColor}`}
-                >
-                  <span className="text-[8px]">{meta.icon}</span>
-                  {meta.label}
-                </span>
-              )
-            })
-          ) : (
-            <span className="inline-flex items-center gap-1 text-[9px] font-mono font-semibold uppercase tracking-[0.12em] px-2 py-0.5 rounded-full border bg-emerald-400/[0.08] text-emerald-300 border-emerald-400/20">
-              ✓ Sharp
-            </span>
+          {/* Press-and-hold progress ring */}
+          {holding && (
+            <div
+              className="pointer-events-none absolute inset-0 z-20 flex items-center justify-center"
+              style={{ animation: `hold-ring-in 120ms ease-out ${RING_DELAY_MS}ms both` }}
+            >
+              <svg viewBox="0 0 48 48" className="h-14 w-14 -rotate-90">
+                <circle cx="24" cy="24" r="20" fill="rgba(0,0,0,0.45)" stroke="rgba(255,255,255,0.18)" strokeWidth="3" />
+                <circle
+                  cx="24"
+                  cy="24"
+                  r="20"
+                  fill="none"
+                  stroke="white"
+                  strokeWidth="3"
+                  strokeLinecap="round"
+                  pathLength={100}
+                  strokeDasharray="100"
+                  style={{ animation: `hold-sweep ${HOLD_MS - RING_DELAY_MS}ms ease-in-out ${RING_DELAY_MS}ms both` }}
+                />
+              </svg>
+            </div>
           )}
-          {showCategory && photo.category && (
+
+          {/* The only label on the image: what's in it. */}
+          {subject && (
             <span
               title={photo.categoryConfidence != null ? `${Math.round(photo.categoryConfidence * 100)}% confident` : undefined}
-              className="inline-flex items-center gap-1 text-[9px] font-mono font-semibold uppercase tracking-[0.12em] px-2 py-0.5 rounded-full backdrop-blur-md border bg-violet-400/[0.08] text-violet-200 border-violet-400/20"
+              className="absolute bottom-0 left-0 z-10 bg-black/75 px-2 py-1 font-mono text-[10px] font-medium uppercase tracking-[0.16em] text-white"
             >
-              <CategoryIcon category={photo.category} className="w-2.5 h-2.5" strokeWidth={2} />
-              {categoryLabel(photo.category)}
+              {categoryLabel(subject)}
             </span>
           )}
-        </div>
 
-        {/* Top right: hover actions + selection checkbox */}
-        <div className="absolute top-2.5 right-2.5 z-20 flex items-center gap-1.5">
-          <div
-            className={`flex items-center gap-1.5 transition-all duration-300 ${
-              isHovered ? 'opacity-100 translate-y-0' : 'opacity-0 -translate-y-1 pointer-events-none'
-            }`}
-          >
+          {/* Controls: hover only (and the checkbox while selecting) */}
+          <div className="absolute top-2 right-2 z-20 flex items-center gap-1.5">
+            <div className={`flex items-center gap-1.5 transition-opacity duration-150 ${isHovered ? 'opacity-100' : 'pointer-events-none opacity-0'}`}>
+              <IconButton title="Download original" onClick={() => onDownload(photo.id)}>
+                <Download className="h-3.5 w-3.5" strokeWidth={1.75} />
+              </IconButton>
+              <IconButton title="Remove from session" danger onClick={() => onDiscard(photo.id)}>
+                <Trash2 className="h-3.5 w-3.5" strokeWidth={1.75} />
+              </IconButton>
+            </div>
             <button
-              title="Download original"
-              onClick={(e) => { e.stopPropagation(); onDownload(photo.id) }}
-              className="p-2 rounded-full transition-all duration-200 cursor-pointer border bg-black/50 text-white/70 border-white/[0.08] hover:bg-black/50 hover:text-white"
+              title={selected ? 'Deselect' : 'Select'}
+              onClick={(e) => {
+                e.stopPropagation()
+                onToggleSelect(photo.id, e)
+              }}
+              className={`flex h-6 w-6 items-center justify-center border-2 transition-all duration-150 cursor-pointer ${
+                selected
+                  ? 'border-white bg-white text-black opacity-100'
+                  : `border-white/70 bg-black/30 text-transparent hover:border-white ${showCheckbox ? 'opacity-100' : 'opacity-0'}`
+              }`}
             >
-              <Download className="w-3.5 h-3.5" strokeWidth={1.5} />
-            </button>
-            <button
-              title="Delete"
-              onClick={(e) => { e.stopPropagation(); onDiscard(photo.id) }}
-              className="p-2 rounded-full transition-all duration-200 cursor-pointer border bg-black/50 text-white/70 border-white/[0.08] hover:bg-red-500/20 hover:text-red-300 hover:border-red-400/20"
-            >
-              <Trash2 className="w-3.5 h-3.5" strokeWidth={1.5} />
+              <Check className="h-3.5 w-3.5" strokeWidth={3} />
             </button>
           </div>
 
-          <button
-            title={selected ? 'Deselect' : 'Select'}
-            onClick={(e) => { e.stopPropagation(); onToggleSelect(photo.id, e.shiftKey) }}
-            className={`w-6 h-6 rounded-full border-2 flex items-center justify-center transition-all duration-200 cursor-pointer ${
-              selected
-                ? 'bg-violet-400 border-violet-400 text-black opacity-100'
-                : `bg-black/30 border-white/60 text-transparent hover:border-white ${showCheckbox ? 'opacity-100' : 'opacity-0'}`
+          <div
+            className={`absolute bottom-2 right-2 z-20 flex items-center gap-1.5 transition-opacity duration-150 ${
+              isHovered ? 'opacity-100' : 'pointer-events-none opacity-0'
             }`}
           >
-            <Check className="w-3.5 h-3.5" strokeWidth={3} />
-          </button>
-        </div>
-
-        {/* Like button — bottom right, always visible when liked */}
-        <button
-          title={photo.liked ? 'Unlike' : 'Like (or double-click)'}
-          onClick={(e) => { e.stopPropagation(); onToggleLike(photo.id) }}
-          className={`absolute bottom-2.5 right-2.5 z-30 p-2 rounded-full transition-all duration-200 cursor-pointer border ${
-            photo.liked
-              ? 'bg-rose-500/20 text-rose-300 border-rose-400/20 opacity-100'
-              : `bg-black/50 text-white/70 border-white/[0.08] hover:bg-black/50 hover:text-white ${isHovered ? 'opacity-100' : 'opacity-0'}`
-          }`}
-        >
-          <Heart className={`w-3.5 h-3.5 ${photo.liked ? 'fill-rose-300' : ''}`} strokeWidth={1.5} />
-        </button>
-
-        {/* File info — bottom, hover */}
-        <div
-          className={`absolute bottom-2.5 left-2.5 right-12 z-20 flex items-center justify-between transition-all duration-300 ${
-            isHovered ? 'opacity-100 translate-y-0' : 'opacity-0 translate-y-1'
-          }`}
-        >
-          <span className="text-[11px] font-medium text-white/80 truncate">{photo.fileName}</span>
-          <span className="text-[9px] font-mono text-white/50 bg-black/60 border border-white/[0.06] px-2 py-0.5 rounded ml-2 flex-shrink-0">
-            {photo.resolution}
-          </span>
+            <IconButton title={rejected ? 'Un-reject (X)' : 'Reject (X)'} active={rejected} onClick={() => onToggleReject(photo.id)}>
+              <Ban className="h-3.5 w-3.5" strokeWidth={1.75} />
+            </IconButton>
+            <IconButton title={picked ? 'Unpick (P)' : 'Pick (P or double-click)'} accent={picked} onClick={() => onTogglePick(photo.id)}>
+              <Flag className={`h-3.5 w-3.5 ${picked ? 'fill-white' : ''}`} strokeWidth={1.75} />
+            </IconButton>
+          </div>
         </div>
       </div>
 
-      {/* Minimal bottom bar — visible when NOT hovered */}
-      <div className={`absolute bottom-0 left-0 right-0 pl-3 pr-12 py-2 bg-gradient-to-t from-black/70 to-transparent pointer-events-none transition-opacity duration-300 ${
-        isHovered ? 'opacity-0' : 'opacity-100'
-      }`}>
-        <p className="text-[10px] font-mono text-white/50 truncate">{photo.fileName}</p>
+      {/* Caption: decision, stars, file name, stack. Positioned so it paints over a fanned-out print. */}
+      <div className="relative mt-1 flex h-7 items-center gap-2 font-mono text-[11px] leading-none">
+        {picked && <span className="font-semibold text-accent-ink">PICK</span>}
+        {rejected && <span className="font-semibold text-neutral-500">REJECT</span>}
+        {photo.rating > 0 && <span className="tracking-tight text-neutral-200">{'★'.repeat(photo.rating)}</span>}
+        <span className={`min-w-0 flex-1 truncate ${rejected ? 'text-neutral-600 line-through' : 'text-neutral-500'}`}>
+          {photo.fileName}
+        </span>
+        {stackPosition && <span className="text-neutral-600">{stackPosition}</span>}
+        {stack && (
+          <button
+            onClick={() => onToggleStack(stack.id)}
+            title={`Expand stack of ${stack.count} (S)`}
+            className="flex items-center gap-1 border border-line px-1.5 py-0.5 text-neutral-200 hover:border-white hover:text-white cursor-pointer"
+          >
+            <Layers className="h-3.5 w-3.5" strokeWidth={1.75} />
+            {stack.count}
+          </button>
+        )}
       </div>
     </div>
   )
 })
+
+function IconButton({
+  title,
+  onClick,
+  danger = false,
+  active = false,
+  accent = false,
+  children,
+}: {
+  title: string
+  onClick: () => void
+  danger?: boolean
+  active?: boolean
+  accent?: boolean
+  children: ReactNode
+}) {
+  return (
+    <button
+      title={title}
+      onClick={(e) => {
+        e.stopPropagation()
+        onClick()
+      }}
+      className={`p-2 transition-colors duration-150 cursor-pointer ${
+        accent
+          ? 'bg-accent text-white'
+          : active
+            ? 'bg-white text-black'
+            : `bg-black/60 text-white/80 hover:bg-black/80 hover:text-white ${danger ? 'hover:text-red-300' : ''}`
+      }`}
+    >
+      {children}
+    </button>
+  )
+}
