@@ -203,7 +203,7 @@ export function UploadView({ onAnalyzed, tuning }: UploadViewProps) {
             hasBatch ? 'aspect-[3/1] sm:aspect-[21/5]' : 'aspect-[4/3] sm:aspect-[2/1] lg:aspect-[21/8]'
           }`}
         >
-          {/* Call to action set in solid ink blocks, so it reads over any part of the image. */}
+          {/* Call to action set in solid ink blocks along the bottom edge, so it reads over any part of the image. */}
           <div className={`pointer-events-none absolute inset-0 flex flex-col justify-end p-4 sm:p-6 ${busy ? 'opacity-0' : ''}`}>
             {hasBatch ? (
               <span className="inline-flex items-center gap-2 self-start bg-well px-4 py-2.5 text-[14px] font-medium text-white transition-colors group-hover:bg-white group-hover:text-black">
@@ -213,7 +213,7 @@ export function UploadView({ onAnalyzed, tuning }: UploadViewProps) {
             ) : (
               <div className="flex flex-col gap-3 sm:flex-row sm:items-end sm:justify-between">
                 <p className="self-start bg-well px-4 py-2 font-display text-3xl font-bold tracking-tight text-white sm:text-5xl">
-                  {isDragging ? 'Release to add.' : 'Drop a shoot here.'}
+                  {isDragging ? 'Release to add' : 'Drop a shoot here'}
                 </p>
                 <div className="flex items-stretch self-start sm:self-auto">
                   <span className="hidden items-center bg-well px-4 text-[13px] text-neutral-400 sm:flex">JPG or PNG, up to 25 MB</span>
