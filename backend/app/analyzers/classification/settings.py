@@ -18,12 +18,28 @@ class ClassificationSettings(BaseSettings):
     # If the best category's probability is below this, the photo is flagged UNCATEGORIZED.
     min_confidence: float = 0.35
 
-    # category -> text prompts describing it. Prompts are averaged ("prompt ensembling"), which
-    # is noticeably more robust than a single prompt. Override as JSON in PHOTOSORT_CLASSIFY_CATEGORIES.
+    # category -> text prompts describing it. Prompts are averaged ("prompt ensembling"), so
+    # cover the different ways the subject shows up in photos; a category whose prompts are all
+    # one narrow situation (e.g. only selfies) misses everything else. Override as JSON in
+    # PHOTOSORT_CLASSIFY_CATEGORIES.
     categories: dict[str, list[str]] = {
-        # Keep these specific to *humans*: a generic prompt like "a portrait photo" also matches
-        # close-ups of animals and objects, which made PEOPLE the default for anything unclear.
-        "people": ["a photo of a person", "a group photo of people", "a selfie of a person"],
+        # Specific to *humans* (a generic "a portrait photo" also matched animal and object
+        # close-ups), but covering the many ways people appear: faces are often cropped or out of
+        # frame in event, fashion and stage photos. Check changes against a set of people photos
+        # that is diverse in skin tone, gender, age and framing; CLIP's accuracy is known to vary
+        # across demographic groups.
+        "people": [
+            "a photo of a person",
+            "a photo of a woman",
+            "a photo of a man",
+            "a photo of a child",
+            "a group photo of people",
+            "a selfie of a person",
+            "a photo of a person wearing clothes",
+            "a photo of a fashion model",
+            "a photo of a performer on stage",
+            "a photo of people at an event",
+        ],
         "animals": [
             "a photo of a pet",
             "a photo of a dog",
