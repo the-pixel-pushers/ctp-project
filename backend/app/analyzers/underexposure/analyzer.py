@@ -30,12 +30,20 @@ class UnderexposureAnalyzer(Analyzer):
             severity(255.0 - average, 255.0 - s.brightness_threshold, 255.0),
             severity(shadows, s.shadow_ratio, 1.0),
         )
+        metrics = {
+            "average_brightness": round(average, 2),
+            "highlight_ratio": round(highlights, 4),
+            "shadow_ratio": round(shadows, 4),
+        }
+        face = image.face_luma if s.face_darkness > 0 else None
+        if face is not None:
+            # The face decides: in a dark venue a lit model on a black runway is exposed correctly.
+            face_mean = float(face.mean())
+            level = severity(255.0 - face_mean, 255.0 - s.face_darkness, 255.0)
+            underexposed = face_mean < s.face_darkness
+            metrics["face_brightness"] = round(face_mean, 2)
         return AnalysisResult(
             flag="UNDEREXPOSED" if underexposed else "OK",
             score=round(1.0 - level, 4),
-            metrics={
-                "average_brightness": round(average, 2),
-                "highlight_ratio": round(highlights, 4),
-                "shadow_ratio": round(shadows, 4),
-            },
+            metrics=metrics,
         )

@@ -21,6 +21,7 @@ def photo(
     dark_share: float = 0.0,
     vivid_light: float = 0.0,
     soft_texture_share: float = 0.1,
+    face_width: float = 0.0,
     **exif: float,
 ) -> PhotoMetrics:
     exposure = {"average_brightness": brightness, "highlight_ratio": highlights, "shadow_ratio": shadows}
@@ -40,6 +41,7 @@ def photo(
                 "dark_share": dark_share,
                 "vivid_light": vivid_light,
                 "soft_texture_share": soft_texture_share,
+                "face_width": face_width,
                 **{f"exif_{k}": v for k, v in exif.items()},
             },
         },
@@ -112,6 +114,40 @@ def test_priority_beats_larger_share():
     assert ("portrait_bokeh", 1.0) in {(a.preset_id, a.confidence) for a in suggestion.alternatives}
 
 
+# Dark, low-key people shoot: blurred dark backgrounds also match the sports pixel rule.
+LOWKEY_PEOPLE = photo(
+    "SHALLOW_FOCUS",
+    sharp_area=0.15,
+    subject_tiles=12,
+    focus_ratio=60,
+    brightness=40,
+    shadows=0.07,
+    soft_texture_share=0.5,
+    top_brightness_gain=-30,
+    face_width=0.07,
+)
+
+
+def test_clear_faces_beat_sports_pixels():
+    suggestion = suggest_preset([LOWKEY_PEOPLE] * 6 + [NEUTRAL] * 2)
+    assert suggestion.preset_id == "portrait_bokeh"
+    assert suggestion.matched == 6
+    assert suggestion.reasons == ["6 of 8 photos show a clear face (people / portrait)"]
+    alternatives = [a.preset_id for a in suggestion.alternatives]
+    assert "sports_action" in alternatives and "portrait_bokeh" not in alternatives
+
+
+def test_small_faces_do_not_count_as_people():
+    """Faces under 5% of the frame (spectators, distant players) leave sport batches alone."""
+    sport_with_crowd = photo(soft_texture_share=0.5, top_brightness_gain=-20, face_width=0.03)
+    assert suggest_preset([sport_with_crowd] * 6).preset_id == "sports_action"
+
+
+def test_few_faces_do_not_override_the_scene():
+    batch = [LOWKEY_PEOPLE] * 2 + [SCENES["sports_action"]] * 6  # 25% faces < 40%
+    assert suggest_preset(batch).preset_id == "sports_action"
+
+
 def test_pixel_and_exif_reasons_are_both_reported():
     batch = [SCENES["landscape"]] * 3 + [EXIF_SCENES["landscape"]] * 2
     suggestion = suggest_preset(batch)
@@ -169,7 +205,9 @@ def test_rules_target_existing_presets_except_intent_ones():
     preset_ids = {p.id for p in PRESETS}
     rule_ids = [r.preset_id for r in RULES]
     assert set(rule_ids) <= preset_ids
-    assert len(rule_ids) == len(set(rule_ids))
+    # Only Portrait has two rules: a clear face (first) and the generic subject-on-soft one (last).
+    assert [pid for pid in rule_ids if rule_ids.count(pid) > 1] == ["portrait_bokeh"] * 2
+    assert RULES[0].preset_id == "portrait_bokeh"
     assert set(rule_ids).isdisjoint(NOT_SUGGESTED)
     assert set(rule_ids) == preset_ids - NOT_SUGGESTED  # every scene preset is suggestable
     assert RULES[-1].preset_id == "portrait_bokeh"  # the generic rule comes last

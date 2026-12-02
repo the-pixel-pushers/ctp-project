@@ -6,7 +6,7 @@ from PIL import Image
 from PIL.TiffImagePlugin import IFDRational
 
 from app.analyzers.scene import SceneAnalyzer
-from app.imaging import PreparedImage, prepare_image, read_exif
+from app.imaging import Face, PreparedImage, prepare_image, read_exif
 from tests.conftest import encode, sharp_image, soft_background, solid_image
 
 
@@ -55,6 +55,18 @@ def test_plain_frames_have_no_vivid_light():
 def test_soft_texture_share_separates_soft_from_sharp():
     assert analyze(soft_background()).metrics["soft_texture_share"] > 0.5
     assert analyze(sharp_image()).metrics["soft_texture_share"] == 0.0
+
+
+def test_face_width_is_the_largest_face_share_of_the_frame():
+    image = PreparedImage(sharp_image(800, 600))
+    image.__dict__["faces"] = [Face(100, 100, 80, 80, 0.9), Face(400, 100, 40, 40, 0.9)]  # largest first
+    assert SceneAnalyzer().analyze(image).metrics["face_width"] == 0.1
+
+
+def test_face_width_is_zero_without_faces():
+    image = PreparedImage(sharp_image(800, 600))
+    image.__dict__["faces"] = []
+    assert SceneAnalyzer().analyze(image).metrics["face_width"] == 0.0
 
 
 def test_exif_settings_become_metrics():

@@ -1,5 +1,6 @@
 // Tuning model. The backend (GET /api/v1/settings) is the source of truth for params, bounds,
-// defaults, sliders and presets; this file only resolves them into raw overrides and persists them.
+// defaults, sliders and presets; this file only resolves them into raw overrides. Tuning lasts for
+// the session only: a page load always starts on the server defaults.
 
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import { API_BASE } from './api'
@@ -45,7 +46,8 @@ export interface Catalog {
 /** analyzer -> param -> value */
 export type TuningValues = Record<string, Record<string, number>>
 
-const STORAGE_KEY = 'photocull.tuning.v1'
+/** Where older versions persisted tuning; cleared on load. */
+const LEGACY_STORAGE_KEY = 'photocull.tuning.v1'
 const EPSILON = 1e-9
 
 export async function fetchCatalog(): Promise<Catalog> {
@@ -101,7 +103,7 @@ export function activePreset(catalog: Catalog, values: TuningValues): PresetSpec
   return catalog.presets.find((p) => valuesEqual(valuesForPreset(catalog, p), values)) ?? null
 }
 
-/** Only the values that differ from the server defaults; this is what gets sent and persisted. */
+/** Only the values that differ from the server defaults; this is what gets sent. */
 export function overridesOf(catalog: Catalog, values: TuningValues): TuningValues {
   const out: TuningValues = {}
   for (const [name, specs] of Object.entries(catalog.params)) {
@@ -111,21 +113,6 @@ export function overridesOf(catalog: Catalog, values: TuningValues): TuningValue
     }
   }
   return out
-}
-
-/** Saved overrides laid over the current defaults; unknown keys are dropped and values clamped. */
-function restore(catalog: Catalog, saved: unknown): TuningValues {
-  const values = defaultValues(catalog)
-  if (typeof saved !== 'object' || saved === null) return values
-  for (const [name, specs] of Object.entries(catalog.params)) {
-    const group = (saved as Record<string, unknown>)[name]
-    if (typeof group !== 'object' || group === null) continue
-    for (const spec of specs) {
-      const v = (group as Record<string, unknown>)[spec.key]
-      if (typeof v === 'number' && Number.isFinite(v)) values[name][spec.key] = clamp(spec, v)
-    }
-  }
-  return values
 }
 
 export function clamp(spec: ParamSpec, v: number): number {
@@ -138,19 +125,20 @@ export function useTuning() {
   const [values, setValues] = useState<TuningValues>({})
   const [error, setError] = useState<string | null>(null)
 
+  // Every page load starts on Default: tuning is per session, never persisted. (Preset suggestions
+  // only run on default-tuned batches, so a remembered preset would silently disable them.)
   useEffect(() => {
     let cancelled = false
+    try {
+      localStorage.removeItem(LEGACY_STORAGE_KEY) // drop values saved by older versions
+    } catch {
+      /* storage unavailable: nothing to clean */
+    }
     fetchCatalog()
       .then((c) => {
         if (cancelled) return
-        let saved: unknown = null
-        try {
-          saved = JSON.parse(localStorage.getItem(STORAGE_KEY) ?? 'null')
-        } catch {
-          /* corrupt entry: fall back to defaults */
-        }
         setCatalog(c)
-        setValues(restore(c, saved))
+        setValues(defaultValues(c))
       })
       .catch(() => !cancelled && setError('Tuning unavailable: could not load settings from the backend.'))
     return () => {
@@ -159,12 +147,6 @@ export function useTuning() {
   }, [])
 
   const overrides = useMemo(() => (catalog ? overridesOf(catalog, values) : {}), [catalog, values])
-
-  useEffect(() => {
-    if (!catalog) return
-    if (Object.keys(overrides).length === 0) localStorage.removeItem(STORAGE_KEY)
-    else localStorage.setItem(STORAGE_KEY, JSON.stringify(overrides))
-  }, [catalog, overrides])
 
   const setLevel = useCallback(
     (slider: SliderSpec, level: number) => setValues((prev) => setSliderLevel(prev, slider, level)),

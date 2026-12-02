@@ -29,15 +29,41 @@ import numpy as np
 
 from app.analyzers.base import AnalysisResult, Analyzer
 from app.analyzers.blur.settings import BlurSettings
-from app.imaging import PreparedImage
+from app.imaging import MIN_FACE_WIDTH, FaceCrop, PreparedImage
 
-MIN_FACE_WIDTH = 0.05  # faces narrower than this share of the frame are background people/false hits
+# Dark-face rescue. Laplacian variance grows with contrast squared, so a sharp face that is dark
+# (deep skin tones, low-key light) can read below `face_sharpness`. Such a face is still in focus
+# when, contrast-stretched to the full range, it shows strong detail *and* crisp edges. Calibrated:
+# labeled out-of-focus faces (Test_photos/bokeh/portrait_blur) stretch to at most 66, and two
+# missed-focus runway faces to 63 and 105 (re-blur 0.32 and 0.41); sharp dark runway faces that
+# read 6-10 raw stretch to 110-520 with re-blur 0.54-0.80.
+MIN_FACE_DETAIL = 100.0
+MIN_FACE_REBLUR = 0.5
+# Width the full-resolution face is resized to before measuring its crispness (`face_reblur`). On
+# 196 labeled runway photos a fixed 128 px separated blurry from sharp faces best (AUC 0.83; 256 px:
+# 0.71, the native crop: 0.46), since face size no longer changes how much one blur step weighs.
+FACE_REBLUR_WIDTH = 128
+# Group shots: the photo is in focus when some face is. Only faces at least this share of the largest
+# face's width may clear it, so audience faces can't vouch for a blurry model. In 6 sharp group shots
+# the largest face was an out-of-focus person close to the camera (0.36-0.44) while faces 78-95% as
+# wide further back read 0.54-0.60. On the labeled runway set, 0.5 let audience faces at 53-63% of
+# the model's width clear 2 blurry photos; 0.7 keeps all 19 catches.
+FACE_PEER_MIN_RATIO = 0.7
 MIN_TILE_PX = 8  # below this a tile has too few pixels for a meaningful variance
 BACKGROUND_FLOOR = 1.0  # avoids dividing by ~0 when the background is perfectly smooth
 
 
 def laplacian_variance(gray: np.ndarray) -> float:
     return float(cv2.Laplacian(gray, cv2.CV_64F).var())
+
+
+def stretched_detail(gray: np.ndarray) -> float:
+    """Laplacian variance after stretching the 2nd-98th percentile range to 0-255, so detail is
+    measured independently of how dark or low-contrast the region is."""
+    g = gray.astype(np.float64)
+    lo, hi = np.percentile(g, [2, 98])
+    stretched = np.clip((g - lo) * (255.0 / max(hi - lo, 1.0)), 0, 255)
+    return float(cv2.Laplacian(stretched, cv2.CV_64F).var())
 
 
 def normalize_score(variance: float, threshold: float) -> float:
@@ -172,6 +198,14 @@ def reblur_sharpness(gray: np.ndarray) -> float:
     return 1.0 - blur_effect
 
 
+def face_crispness(face: np.ndarray) -> float:
+    """Re-blur sharpness of a full-resolution face resized to `FACE_REBLUR_WIDTH`, so the value
+    doesn't depend on how large the face is."""
+    height = max(1, round(face.shape[0] * FACE_REBLUR_WIDTH / face.shape[1]))
+    interpolation = cv2.INTER_AREA if face.shape[1] > FACE_REBLUR_WIDTH else cv2.INTER_LINEAR
+    return reblur_sharpness(cv2.resize(face, (FACE_REBLUR_WIDTH, height), interpolation=interpolation))
+
+
 def largest_cluster(mask: np.ndarray) -> np.ndarray:
     """Boolean mask of the largest 8-connected True region (all False if there is none)."""
     if not mask.any():
@@ -202,7 +236,10 @@ class BlurAnalyzer(Analyzer):
 
     def _face_override(self, image: PreparedImage, result: AnalysisResult) -> AnalysisResult:
         """In a portrait the face is the subject: if one is detected, its sharpness decides between
-        BLURRY and not. Runs after the re-blur rescue so crisp bokeh edges can't rescue a soft face."""
+        BLURRY and not. Runs after the re-blur rescue so crisp bokeh edges can't rescue a soft face.
+        Full-resolution faces (`image.face_hires`) are preferred over the proxy face when enabled."""
+        if self.settings.face_reblur > 0 and image.face_hires:
+            return self._hires_face_override(image.face_hires, image.proxy.shape[1], result)
         cutoff = self.settings.face_sharpness
         if cutoff <= 0:
             return result
@@ -210,15 +247,50 @@ class BlurAnalyzer(Analyzer):
         face = next((f for f in image.faces if f.width >= MIN_FACE_WIDTH * width), None)
         if face is None:
             return result
-        gray = image.gray[face.y : face.y + face.height, face.x : face.x + face.width]
-        if self.settings.denoise:
-            gray = cv2.GaussianBlur(gray, (3, 3), 0)
+        raw_gray = image.gray[face.y : face.y + face.height, face.x : face.x + face.width]
+        gray = cv2.GaussianBlur(raw_gray, (3, 3), 0) if self.settings.denoise else raw_gray
         face_sharpness = laplacian_variance(gray)
         metrics = {**result.metrics, "face_sharpness": round(face_sharpness, 2)}
         score = normalize_score(face_sharpness, cutoff)
         if face_sharpness < cutoff:
-            return AnalysisResult(flag="BLURRY", score=score, metrics=metrics)
+            detail = stretched_detail(gray)
+            rb = reblur_sharpness(raw_gray)
+            metrics |= {"face_detail": round(detail, 1), "face_reblur": round(rb, 4)}
+            if detail < MIN_FACE_DETAIL or rb < MIN_FACE_REBLUR:
+                return AnalysisResult(flag="BLURRY", score=score, metrics=metrics)
+            # Dark but in focus: judged like a face that passed, scored on the stretched detail.
+            score = normalize_score(detail, MIN_FACE_DETAIL)
         if result.flag == "BLURRY":
+            return AnalysisResult(flag="SHALLOW_FOCUS", score=score, metrics=metrics)
+        return AnalysisResult(flag=result.flag, score=result.score, metrics=metrics)
+
+    def _hires_face_override(
+        self, crops: list[FaceCrop], frame_width: int, result: AnalysisResult
+    ) -> AnalysisResult:
+        """Judge the full-resolution faces by edge crispness at a fixed width, so the cutoff doesn't
+        depend on how large a face is. Re-blur ignores contrast, so dark faces need no rescue.
+
+        The sharpest face decides (in a group shot the largest face is often someone close to the
+        camera and out of focus), among faces at least `FACE_PEER_MIN_RATIO` of the largest one's width.
+
+        A small face (under `MIN_FACE_WIDTH`, judged only because the full-resolution crop has enough
+        pixels) may confirm blur but never overrule a frame-level BLURRY: on a dark, grainy face of a
+        few hundred pixels the grain can pass for crisp edges (a clearly out-of-focus runway face
+        read 0.54), while the frame verdict was right."""
+        cutoff = self.settings.face_reblur
+        largest = max(c.proxy_width for c in crops)
+        peers = [c for c in crops if c.proxy_width >= FACE_PEER_MIN_RATIO * largest]
+        scored = [(face_crispness(c.pixels), c.proxy_width) for c in peers]
+        rb = max(r for r, _ in scored)
+        metrics = {**result.metrics, "face_crispness": round(rb, 4), "faces_judged": float(len(peers))}
+        if rb < cutoff:
+            return AnalysisResult(flag="BLURRY", score=round(0.5 * rb / cutoff, 4), metrics=metrics)
+        if result.flag == "BLURRY":
+            big_sharp = [r for r, w in scored if r >= cutoff and w >= MIN_FACE_WIDTH * frame_width]
+            if not big_sharp:
+                return AnalysisResult(flag="BLURRY", score=result.score, metrics=metrics)
+            rb = max(big_sharp)
+            score = round(min(1.0, 0.5 + 0.5 * (rb - cutoff) / (1.0 - cutoff)), 4)
             return AnalysisResult(flag="SHALLOW_FOCUS", score=score, metrics=metrics)
         return AnalysisResult(flag=result.flag, score=result.score, metrics=metrics)
 

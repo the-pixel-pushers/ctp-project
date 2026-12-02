@@ -39,6 +39,17 @@
   animation: float 6s ease-in-out infinite;
 }
 
+/* Press-and-hold ring on gallery cards: the stroke draws clockwise from 12 back round to 12.
+   Duration and delay are set inline from PhotoCard's HOLD_MS so the ring closes as the preview opens. */
+@keyframes hold-sweep {
+  from { stroke-dashoffset: 100; }
+  to   { stroke-dashoffset: 0; }
+}
+@keyframes hold-ring-in {
+  from { opacity: 0; transform: scale(0.85); }
+  to   { opacity: 1; transform: scale(1); }
+}
+
 /* Custom scrollbar */
 ::-webkit-scrollbar {
   width: 6px;

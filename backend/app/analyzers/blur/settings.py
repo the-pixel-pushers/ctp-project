@@ -49,5 +49,12 @@ class BlurSettings(BaseSettings):
     # BLURRY becomes SHALLOW_FOCUS if it is at or above it. Calibrated on 67 hand-labeled bokeh and
     # portrait photos: sharp faces read 11.8-150, missed-focus faces 1.5-8.8 (one outlier at 12.1).
     face_sharpness: float = 0.0
+    # Full-resolution face check (off at 0, enabled by the Portrait preset). When the upload's
+    # original is larger than the proxy, the face is cut from it at full resolution (see
+    # `PreparedImage.face_hires`) and judged by edge crispness (re-blur, 0-1) at a fixed 128 px width,
+    # which catches slight camera shake the 1000 px proxy hides. Takes precedence over
+    # `face_sharpness` when a full-resolution face is available. Calibrated on 196 hand-labeled
+    # 61 MP runway photos: 0.45 caught 19 of 32 blurry photos with 5 false alarms (proxy rule: 4, 0).
+    face_reblur: float = 0.0
     # Light 3x3 Gaussian before the Laplacian so sensor noise / JPEG artifacts don't read as detail.
     denoise: bool = True

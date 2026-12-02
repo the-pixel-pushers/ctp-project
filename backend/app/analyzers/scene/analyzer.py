@@ -6,6 +6,9 @@ Pixel metrics (independent of the user's tuning, so suggestions mean the same un
   e.g. colored stage lighting. Concert lights are colored, so they rarely clip to white.
 - `soft_texture_share`: share of grid tiles that have structure but no sharp detail (contrast >= 10,
   Laplacian variance < 80). High for out-of-focus crowds and panning streaks behind sports subjects.
+- `face_width`: width of the largest detected face as a share of the frame width (0 when none).
+  People shoots show a clear face (>= 5% wide) in most frames; sport, concert, birds and landscapes
+  rarely do. Reads the shared `PreparedImage.faces` (YuNet), so the blur face override reuses it.
 
 EXIF metrics, only when the file carries them (camera originals; web downloads are usually
 stripped): `exif_exposure_time` (s), `exif_f_number`, `exif_iso`, `exif_focal_length` (mm),
@@ -42,9 +45,16 @@ class SceneAnalyzer(Analyzer):
                 float(((value >= VIVID_VALUE) & (saturation >= VIVID_SATURATION)).mean()), 4
             ),
             "soft_texture_share": round(soft_texture_share(image.gray), 4),
+            "face_width": round(face_width(image), 4),
             **{f"exif_{key}": round(v, 6) for key, v in image.exif.items()},
         }
         return AnalysisResult(flag="OK", score=1.0, metrics=metrics)
+
+
+def face_width(image: PreparedImage) -> float:
+    """Largest detected face width as a share of the frame width; 0.0 when there is no face."""
+    width = image.proxy.shape[1]
+    return max((f.width / width for f in image.faces), default=0.0) if width else 0.0
 
 
 def soft_texture_share(gray: np.ndarray) -> float:

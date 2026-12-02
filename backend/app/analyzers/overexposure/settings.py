@@ -10,3 +10,9 @@ class OverexposureSettings(BaseSettings):
     highlight_level: int = 250
     # Fraction of blown highlights above which the photo is OVEREXPOSED (together with brightness).
     highlight_ratio: float = 0.06
+    # Exposure on the face (both 0 = off; enabled by the "Judge exposure on the face" slider, Portrait
+    # preset). In dark venues the frame averages far below `brightness_threshold` even when the
+    # spot-lit face is blown, so a face (>= MIN_FACE_WIDTH) is also OVEREXPOSED when its 99th-percentile
+    # luma is above `face_highlight` (skin highlights near white) or its mean is above `face_brightness`.
+    face_highlight: float = 0.0
+    face_brightness: float = 0.0

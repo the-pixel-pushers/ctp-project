@@ -1,10 +1,6 @@
-import { useState, useMemo, useEffect, type Dispatch, type ReactNode, type SetStateAction } from 'react'
+import { useState, useMemo, useEffect, useCallback, useRef, type Dispatch, type ReactNode, type SetStateAction } from 'react'
 import {
   Search,
-  LayoutGrid,
-  Rows3,
-  ChevronDown,
-  ChevronRight,
   Sun,
   Moon,
   CircleDot,
@@ -16,25 +12,16 @@ import {
   Upload,
   Download,
   CheckSquare,
+  Square,
   X,
   Loader2,
+  LayoutGrid,
 } from 'lucide-react'
 import { ISSUE_META, type Photo } from '../lib/photos'
 import { downloadPhotos } from '../lib/download'
 import { PhotoCard } from './PhotoCard'
 
-type FilterMode = 'all' | 'liked' | 'overexposed' | 'underexposed' | 'blurry' | 'clean' | 'issues'
-type ViewMode = 'grouped' | 'flat'
-
-interface IssueGroup {
-  key: string
-  label: string
-  icon: ReactNode
-  accentColor: string
-  accentBg: string
-  accentBorder: string
-  photos: Photo[]
-}
+type FilterMode = 'clean' | 'overexposed' | 'underexposed' | 'blurry' | 'issues' | 'liked' | 'all'
 
 interface PendingDelete {
   ids: string[]
@@ -49,20 +36,64 @@ interface GalleryViewProps {
 
 const plural = (n: number, word = 'photo') => `${n} ${word}${n !== 1 ? 's' : ''}`
 
+const ISSUE_FILTERS: ReadonlySet<FilterMode> = new Set(['overexposed', 'underexposed', 'blurry', 'issues'])
+
+function matchesFilter(p: Photo, mode: FilterMode): boolean {
+  switch (mode) {
+    case 'clean':
+      return p.issues.length === 0
+    case 'overexposed':
+    case 'underexposed':
+    case 'blurry':
+      return p.issues.includes(mode)
+    case 'issues':
+      return p.issues.length > 0
+    case 'liked':
+      return p.liked
+    case 'all':
+      return true
+  }
+}
+
 export function GalleryView({ photos, setPhotos, onGoToUpload }: GalleryViewProps) {
   const [searchQuery, setSearchQuery] = useState('')
-  const [filterMode, setFilterMode] = useState<FilterMode>('all')
-  const [viewMode, setViewMode] = useState<ViewMode>('grouped')
-  const [collapsedGroups, setCollapsedGroups] = useState<Set<string>>(new Set())
+  // Sharp photos are what most people keep, so they're shown first; a batch with none opens on All.
+  const [filterMode, setFilterMode] = useState<FilterMode>(() =>
+    photos.length > 0 && !photos.some((p) => p.issues.length === 0) ? 'all' : 'clean'
+  )
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set())
-  const [lastSelectedId, setLastSelectedId] = useState<string | null>(null)
   const [pendingDelete, setPendingDelete] = useState<PendingDelete | null>(null)
   const [isDownloading, setIsDownloading] = useState(false)
+  // Press-and-hold preview: the photo shown and an object URL of its original file.
+  const [peek, setPeek] = useState<{ id: string; url: string; loaded: boolean } | null>(null)
+
+  // Latest values for the stable card callbacks below (cards are memoized).
+  const photosRef = useRef(photos)
+  const filteredRef = useRef<Photo[]>([])
+  const lastSelectedId = useRef<string | null>(null)
+  const downloading = useRef(false)
+  useEffect(() => {
+    photosRef.current = photos
+  }, [photos])
 
   // Only count selections for photos that still exist.
   const selectedPhotos = useMemo(() => photos.filter((p) => selectedIds.has(p.id)), [photos, selectedIds])
   const selectionMode = selectedPhotos.length > 0
-  const likedPhotos = photos.filter((p) => p.liked)
+
+  /* ---------------- Counts (one pass) ---------------- */
+
+  const counts = useMemo(() => {
+    const c: Record<FilterMode, number> = {
+      clean: 0, overexposed: 0, underexposed: 0, blurry: 0, issues: 0, liked: 0, all: photos.length,
+    }
+    for (const p of photos) {
+      if (p.issues.length === 0) c.clean++
+      else c.issues++
+      for (const issue of p.issues) c[issue]++
+      if (p.liked) c.liked++
+    }
+    return c
+  }, [photos])
 
   /* ---------------- Likes ---------------- */
 
@@ -70,18 +101,17 @@ export function GalleryView({ photos, setPhotos, onGoToUpload }: GalleryViewProp
     setPhotos((prev) => prev.map((p) => (ids.has(p.id) ? { ...p, liked } : p)))
   }
 
-  const toggleLike = (id: string) => {
-    setPhotos((prev) => prev.map((p) => (p.id === id ? { ...p, liked: !p.liked } : p)))
-  }
+  const toggleLike = useCallback(
+    (id: string) => setPhotos((prev) => prev.map((p) => (p.id === id ? { ...p, liked: !p.liked } : p))),
+    [setPhotos]
+  )
 
   /* ---------------- Delete ---------------- */
 
   const deletePhotos = (ids: string[]) => {
     const doomed = new Set(ids)
-    setPhotos((prev) => {
-      prev.filter((p) => doomed.has(p.id)).forEach((p) => URL.revokeObjectURL(p.url))
-      return prev.filter((p) => !doomed.has(p.id))
-    })
+    photosRef.current.filter((p) => doomed.has(p.id)).forEach((p) => URL.revokeObjectURL(p.thumbUrl))
+    setPhotos((prev) => prev.filter((p) => !doomed.has(p.id)))
     setSelectedIds((prev) => new Set([...prev].filter((id) => !doomed.has(id))))
   }
 
@@ -90,132 +120,57 @@ export function GalleryView({ photos, setPhotos, onGoToUpload }: GalleryViewProp
     setPendingDelete({ ids, label })
   }
 
+  const discardOne = useCallback((id: string) => {
+    const photo = photosRef.current.find((p) => p.id === id)
+    if (photo) setPendingDelete({ ids: [id], label: photo.fileName })
+  }, [])
+
   /* ---------------- Download ---------------- */
 
-  const download = async (toDownload: Photo[]) => {
-    if (toDownload.length === 0 || isDownloading) return
+  const download = useCallback(async (toDownload: Photo[]) => {
+    if (toDownload.length === 0 || downloading.current) return
+    downloading.current = true
     setIsDownloading(true)
     try {
       await downloadPhotos(toDownload)
     } finally {
+      downloading.current = false
       setIsDownloading(false)
     }
-  }
+  }, [])
 
-  /* ---------------- Grouping / filtering ---------------- */
+  const downloadOne = useCallback(
+    (id: string) => {
+      const photo = photosRef.current.find((p) => p.id === id)
+      if (photo) download([photo])
+    },
+    [download]
+  )
 
-  const toggleGroup = (key: string) => {
-    setCollapsedGroups((prev) => {
-      const next = new Set(prev)
-      if (next.has(key)) next.delete(key)
-      else next.add(key)
-      return next
-    })
-  }
+  /* ---------------- Filtering ---------------- */
 
   const filtered = useMemo(() => {
-    let result = [...photos]
-
-    if (searchQuery) {
-      const q = searchQuery.toLowerCase()
-      result = result.filter((p) => p.fileName.toLowerCase().includes(q))
-    }
-
-    switch (filterMode) {
-      case 'liked':
-        result = result.filter((p) => p.liked)
-        break
-      case 'overexposed':
-        result = result.filter((p) => p.issues.includes('overexposed'))
-        break
-      case 'underexposed':
-        result = result.filter((p) => p.issues.includes('underexposed'))
-        break
-      case 'blurry':
-        result = result.filter((p) => p.issues.includes('blurry'))
-        break
-      case 'clean':
-        result = result.filter((p) => p.issues.length === 0)
-        break
-      case 'issues':
-        result = result.filter((p) => p.issues.length > 0)
-        break
-    }
-
-    return result
+    const q = searchQuery.toLowerCase()
+    return photos.filter((p) => matchesFilter(p, filterMode) && (!q || p.fileName.toLowerCase().includes(q)))
   }, [photos, searchQuery, filterMode])
 
-  const groups: IssueGroup[] = useMemo(() => {
-    const overexposed = filtered.filter((p) => p.issues.includes('overexposed'))
-    const underexposed = filtered.filter((p) => p.issues.includes('underexposed'))
-    const blurry = filtered.filter((p) => p.issues.includes('blurry'))
-    const clean = filtered.filter((p) => p.issues.length === 0)
-
-    const result: IssueGroup[] = []
-
-    if (clean.length > 0) {
-      result.push({
-        key: 'clean',
-        label: 'Sharp & Well-Exposed',
-        icon: <ShieldCheck className="w-4 h-4" strokeWidth={1.5} />,
-        accentColor: 'text-emerald-400',
-        accentBg: 'bg-emerald-400/[0.06]',
-        accentBorder: 'border-emerald-400/15',
-        photos: clean,
-      })
-    }
-
-    if (overexposed.length > 0) {
-      result.push({
-        key: 'overexposed',
-        label: ISSUE_META.overexposed.label,
-        icon: <Sun className="w-4 h-4" strokeWidth={1.5} />,
-        accentColor: ISSUE_META.overexposed.color,
-        accentBg: ISSUE_META.overexposed.bgColor,
-        accentBorder: ISSUE_META.overexposed.borderColor,
-        photos: overexposed,
-      })
-    }
-
-    if (underexposed.length > 0) {
-      result.push({
-        key: 'underexposed',
-        label: ISSUE_META.underexposed.label,
-        icon: <Moon className="w-4 h-4" strokeWidth={1.5} />,
-        accentColor: ISSUE_META.underexposed.color,
-        accentBg: ISSUE_META.underexposed.bgColor,
-        accentBorder: ISSUE_META.underexposed.borderColor,
-        photos: underexposed,
-      })
-    }
-
-    if (blurry.length > 0) {
-      result.push({
-        key: 'blurry',
-        label: ISSUE_META.blurry.label,
-        icon: <CircleDot className="w-4 h-4" strokeWidth={1.5} />,
-        accentColor: ISSUE_META.blurry.color,
-        accentBg: ISSUE_META.blurry.bgColor,
-        accentBorder: ISSUE_META.blurry.borderColor,
-        photos: blurry,
-      })
-    }
-
-    return result
+  useEffect(() => {
+    filteredRef.current = filtered
   }, [filtered])
 
   /* ---------------- Selection ---------------- */
 
-  const toggleSelect = (id: string, shiftKey: boolean) => {
+  const toggleSelect = useCallback((id: string, shiftKey: boolean) => {
     // Shift-click selects the range between the last clicked photo and this one.
-    if (shiftKey && lastSelectedId) {
-      const order = filtered.map((p) => p.id)
-      const a = order.indexOf(lastSelectedId)
+    const last = lastSelectedId.current
+    lastSelectedId.current = id
+    if (shiftKey && last) {
+      const order = filteredRef.current.map((p) => p.id)
+      const a = order.indexOf(last)
       const b = order.indexOf(id)
       if (a !== -1 && b !== -1) {
         const [start, end] = a < b ? [a, b] : [b, a]
         setSelectedIds((prev) => new Set([...prev, ...order.slice(start, end + 1)]))
-        setLastSelectedId(id)
         return
       }
     }
@@ -225,54 +180,76 @@ export function GalleryView({ photos, setPhotos, onGoToUpload }: GalleryViewProp
       else next.add(id)
       return next
     })
-    setLastSelectedId(id)
-  }
+  }, [])
 
   const selectMany = (ids: string[]) => setSelectedIds((prev) => new Set([...prev, ...ids]))
   const clearSelection = () => setSelectedIds(new Set())
 
-  // Esc cancels a pending delete, otherwise clears the selection.
+  const allSelectedLiked = selectionMode && selectedPhotos.every((p) => p.liked)
+  const allVisibleSelected = filtered.length > 0 && filtered.every((p) => selectedIds.has(p.id))
+
+  /* ---------------- Press-and-hold preview ---------------- */
+
+  // Thumbnails are only ~480px, so the preview also decodes the original, shown over the thumbnail once loaded.
+  const openPeek = useCallback((id: string) => {
+    const photo = photosRef.current.find((p) => p.id === id)
+    if (!photo) return
+    const url = URL.createObjectURL(photo.file)
+    setPeek((prev) => {
+      if (prev) URL.revokeObjectURL(prev.url)
+      return { id, url, loaded: false }
+    })
+  }, [])
+
+  const closePeek = useCallback(() => {
+    setPeek((prev) => {
+      if (prev) URL.revokeObjectURL(prev.url)
+      return null
+    })
+  }, [])
+
+  const peekPhoto = peek ? photos.find((p) => p.id === peek.id) : undefined
+  const peekOpen = peek !== null
+
+  // The preview lasts while the pointer is held: releasing it anywhere closes it.
+  useEffect(() => {
+    if (!peekOpen) return
+    window.addEventListener('pointerup', closePeek)
+    window.addEventListener('pointercancel', closePeek)
+    window.addEventListener('blur', closePeek)
+    return () => {
+      window.removeEventListener('pointerup', closePeek)
+      window.removeEventListener('pointercancel', closePeek)
+      window.removeEventListener('blur', closePeek)
+    }
+  }, [peekOpen, closePeek])
+
+  // Esc closes the preview, then cancels a pending delete, otherwise clears the selection.
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (e.key !== 'Escape') return
-      if (pendingDelete) setPendingDelete(null)
+      if (peekOpen) closePeek()
+      else if (pendingDelete) setPendingDelete(null)
       else setSelectedIds(new Set())
     }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
-  }, [pendingDelete])
+  }, [pendingDelete, peekOpen, closePeek])
 
-  const allSelectedLiked = selectionMode && selectedPhotos.every((p) => p.liked)
+  /* ---------------- Toolbar ---------------- */
 
-  /* ---------------- Stats ---------------- */
-
-  const issueCount = photos.filter((p) => p.issues.length > 0).length
-  const cleanPhotos = photos.filter((p) => p.issues.length === 0)
-  const cleanCount = cleanPhotos.length
-
-  const filterChips: { label: string; value: FilterMode; icon: ReactNode; count: number }[] = [
-    { label: 'All', value: 'all', icon: null, count: photos.length },
-    { label: 'Liked', value: 'liked', icon: <Heart className="w-3 h-3" strokeWidth={1.5} />, count: likedPhotos.length },
-    { label: 'Clean', value: 'clean', icon: <ShieldCheck className="w-3 h-3" strokeWidth={1.5} />, count: cleanCount },
-    { label: 'Has Issues', value: 'issues', icon: <Eye className="w-3 h-3" strokeWidth={1.5} />, count: issueCount },
-    { label: 'Over-exposed', value: 'overexposed', icon: <Sun className="w-3 h-3" strokeWidth={1.5} />, count: photos.filter((p) => p.issues.includes('overexposed')).length },
-    { label: 'Under-exposed', value: 'underexposed', icon: <Moon className="w-3 h-3" strokeWidth={1.5} />, count: photos.filter((p) => p.issues.includes('underexposed')).length },
-    { label: 'Blurry', value: 'blurry', icon: <CircleDot className="w-3 h-3" strokeWidth={1.5} />, count: photos.filter((p) => p.issues.includes('blurry')).length },
+  const filterChips: { label: string; value: FilterMode; icon: ReactNode; active: string }[] = [
+    { label: 'Sharp', value: 'clean', icon: <ShieldCheck className="w-3.5 h-3.5" strokeWidth={1.5} />, active: 'bg-emerald-300 text-black' },
+    { label: 'Over-exposed', value: 'overexposed', icon: <Sun className="w-3.5 h-3.5" strokeWidth={1.5} />, active: 'bg-amber-300 text-black' },
+    { label: 'Under-exposed', value: 'underexposed', icon: <Moon className="w-3.5 h-3.5" strokeWidth={1.5} />, active: 'bg-blue-300 text-black' },
+    { label: 'Blurry', value: 'blurry', icon: <CircleDot className="w-3.5 h-3.5" strokeWidth={1.5} />, active: 'bg-rose-300 text-black' },
+    { label: 'Has issues', value: 'issues', icon: <Eye className="w-3.5 h-3.5" strokeWidth={1.5} />, active: 'bg-white text-black' },
+    { label: 'Liked', value: 'liked', icon: <Heart className="w-3.5 h-3.5" strokeWidth={1.5} />, active: 'bg-white text-black' },
+    { label: 'All', value: 'all', icon: <LayoutGrid className="w-3.5 h-3.5" strokeWidth={1.5} />, active: 'bg-white text-black' },
   ]
-
-  const renderCard = (photo: Photo, compact = false) => (
-    <PhotoCard
-      key={photo.id}
-      photo={photo}
-      selected={selectedIds.has(photo.id)}
-      selectionMode={selectionMode}
-      onToggleSelect={toggleSelect}
-      onToggleLike={toggleLike}
-      onDiscard={(id) => requestDelete([id], photo.fileName)}
-      onDownload={() => download([photo])}
-      compact={compact}
-    />
-  )
+  const activeChip = filterChips.find((c) => c.value === filterMode)!
+  const flaggedIds = photos.filter((p) => p.issues.length > 0).map((p) => p.id)
+  const likedPhotos = photos.filter((p) => p.liked)
 
   return (
     <div className={`space-y-8 ${selectionMode ? 'pb-24' : ''}`}>
@@ -283,7 +260,7 @@ export function GalleryView({ photos, setPhotos, onGoToUpload }: GalleryViewProp
             Gallery
           </h1>
           <p className="text-neutral-500 text-sm mt-1">
-            Click photos to select · Shift-click for a range · Double-click to like
+            Click photos to select · Shift-click for a range · Double-click to like · Hold to preview
           </p>
         </div>
 
@@ -292,15 +269,15 @@ export function GalleryView({ photos, setPhotos, onGoToUpload }: GalleryViewProp
           <div className="flex items-center gap-2.5">
             <div className="w-2 h-2 rounded-full bg-emerald-400" />
             <div>
-              <p className="text-lg font-bold font-mono text-white">{cleanCount}</p>
-              <p className="text-[9px] font-mono text-neutral-600 uppercase tracking-wider">Clean</p>
+              <p className="text-lg font-bold font-mono text-white">{counts.clean}</p>
+              <p className="text-[9px] font-mono text-neutral-600 uppercase tracking-wider">Sharp</p>
             </div>
           </div>
           <div className="w-px h-8 bg-white/[0.06]" />
           <div className="flex items-center gap-2.5">
             <div className="w-2 h-2 rounded-full bg-amber-400" />
             <div>
-              <p className="text-lg font-bold font-mono text-white">{issueCount}</p>
+              <p className="text-lg font-bold font-mono text-white">{counts.issues}</p>
               <p className="text-[9px] font-mono text-neutral-600 uppercase tracking-wider">Issues</p>
             </div>
           </div>
@@ -308,7 +285,7 @@ export function GalleryView({ photos, setPhotos, onGoToUpload }: GalleryViewProp
           <div className="flex items-center gap-2.5">
             <Heart className="w-3 h-3 text-rose-300 fill-rose-300" strokeWidth={1.5} />
             <div>
-              <p className="text-lg font-bold font-mono text-white">{likedPhotos.length}</p>
+              <p className="text-lg font-bold font-mono text-white">{counts.liked}</p>
               <p className="text-[9px] font-mono text-neutral-600 uppercase tracking-wider">Liked</p>
             </div>
           </div>
@@ -335,65 +312,57 @@ export function GalleryView({ photos, setPhotos, onGoToUpload }: GalleryViewProp
             />
           </div>
 
-          {/* Select all visible */}
+          {/* Select all visible ⇄ deselect all */}
           <button
-            onClick={() => selectMany(filtered.map((p) => p.id))}
+            onClick={() => (allVisibleSelected ? clearSelection() : selectMany(filtered.map((p) => p.id)))}
             disabled={filtered.length === 0}
-            className="flex items-center gap-2 px-3 py-2.5 rounded-xl border border-white/[0.05] bg-white/[0.03] text-[12px] font-medium text-neutral-400 hover:text-white transition-all cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
+            className="flex items-center gap-2 px-3 py-2.5 rounded-xl border border-white/[0.05] bg-white/[0.03] text-[12px] font-medium text-neutral-400 hover:text-white transition-all cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed whitespace-nowrap"
           >
-            <CheckSquare className="w-4 h-4" strokeWidth={1.5} />
-            Select all
+            {allVisibleSelected
+              ? <><Square className="w-4 h-4" strokeWidth={1.5} />Deselect all</>
+              : <><CheckSquare className="w-4 h-4" strokeWidth={1.5} />Select all</>
+            }
           </button>
 
-          {/* View Toggle */}
-          <div className="flex items-center border border-white/[0.05] rounded-xl bg-white/[0.03] p-1">
+          {/* Discard the current issue category */}
+          {ISSUE_FILTERS.has(filterMode) && (
             <button
-              onClick={() => setViewMode('grouped')}
-              className={`flex items-center gap-2 px-3 py-2 rounded-lg text-[12px] font-medium transition-all duration-200 cursor-pointer ${
-                viewMode === 'grouped'
-                  ? 'bg-white text-black'
-                  : 'text-neutral-600 hover:text-neutral-300'
-              }`}
+              onClick={() => requestDelete(filtered.map((p) => p.id), `these ${activeChip.label.toLowerCase()} photos`)}
+              disabled={filtered.length === 0}
+              className="flex items-center gap-2 px-3 py-2.5 rounded-xl border border-white/[0.05] bg-white/[0.03] text-[12px] font-medium text-neutral-400 hover:text-red-400 hover:border-red-400/20 transition-all cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
             >
-              <Rows3 className="w-4 h-4" strokeWidth={1.5} />
-              Grouped
+              <Trash2 className="w-4 h-4" strokeWidth={1.5} />
+              Discard these {filtered.length}
             </button>
-            <button
-              onClick={() => setViewMode('flat')}
-              className={`flex items-center gap-2 px-3 py-2 rounded-lg text-[12px] font-medium transition-all duration-200 cursor-pointer ${
-                viewMode === 'flat'
-                  ? 'bg-white text-black'
-                  : 'text-neutral-600 hover:text-neutral-300'
-              }`}
-            >
-              <LayoutGrid className="w-4 h-4" strokeWidth={1.5} />
-              Grid
-            </button>
-          </div>
+          )}
         </div>
 
-        {/* Filter Chips */}
-        <div className="flex items-center gap-2 flex-wrap">
-          <span className="text-[10px] font-mono text-neutral-600 uppercase tracking-wider mr-1">
-            Filter
-          </span>
-          {filterChips.map((chip) => (
-            <button
-              key={chip.value}
-              onClick={() => setFilterMode(chip.value)}
-              className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full text-[11px] font-mono tracking-wide transition-all duration-200 cursor-pointer border ${
-                filterMode === chip.value
-                  ? 'bg-white text-black border-white/20 font-semibold'
-                  : 'bg-transparent text-neutral-500 border-white/[0.05] hover:text-neutral-200 hover:border-white/[0.1]'
-              }`}
-            >
-              {chip.icon}
-              {chip.label}
-              <span className={`text-[9px] ${filterMode === chip.value ? 'text-black/50' : 'text-neutral-700'}`}>
-                {chip.count}
-              </span>
-            </button>
-          ))}
+        {/* Category buttons (segmented) */}
+        <div
+          role="tablist"
+          aria-label="Photo categories"
+          className="flex flex-wrap items-center gap-1 p-1 rounded-xl border border-white/[0.05] bg-white/[0.03]"
+        >
+          {filterChips.map((chip) => {
+            const active = filterMode === chip.value
+            return (
+              <button
+                key={chip.value}
+                role="tab"
+                aria-selected={active}
+                onClick={() => setFilterMode(chip.value)}
+                className={`flex-1 min-w-max inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-lg text-[12px] font-medium transition-colors duration-200 cursor-pointer ${
+                  active ? `${chip.active} font-semibold` : 'text-neutral-500 hover:text-neutral-200 hover:bg-white/[0.04]'
+                }`}
+              >
+                {chip.icon}
+                {chip.label}
+                <span className={`font-mono text-[10px] ${active ? 'text-black/50' : 'text-neutral-700'}`}>
+                  {counts[chip.value]}
+                </span>
+              </button>
+            )
+          })}
         </div>
       </div>
 
@@ -414,72 +383,23 @@ export function GalleryView({ photos, setPhotos, onGoToUpload }: GalleryViewProp
         <div className="flex flex-col items-center justify-center py-24 text-neutral-600">
           <Eye className="w-12 h-12 mb-4 text-neutral-800" strokeWidth={1} />
           <p className="text-sm font-medium text-neutral-500">No photos found</p>
-          <p className="text-[11px] font-mono text-neutral-700 mt-1">Adjust your search or filters</p>
-        </div>
-      ) : viewMode === 'grouped' ? (
-        /* ======= GROUPED VIEW: Swimlanes ======= */
-        <div className="space-y-6">
-          {groups.map((group) => {
-            const isCollapsed = collapsedGroups.has(group.key)
-
-            return (
-              <section key={group.key} className="space-y-3">
-                {/* Group Header */}
-                <div className={`flex items-center gap-2 pr-2 rounded-xl border transition-all duration-300 ${group.accentBg} ${group.accentBorder}`}>
-                  <button
-                    onClick={() => toggleGroup(group.key)}
-                    className="flex-1 flex items-center gap-3 px-4 py-3 cursor-pointer text-left"
-                  >
-                    {isCollapsed
-                      ? <ChevronRight className={`w-4 h-4 ${group.accentColor}`} strokeWidth={1.5} />
-                      : <ChevronDown className={`w-4 h-4 ${group.accentColor}`} strokeWidth={1.5} />
-                    }
-                    <div className={group.accentColor}>{group.icon}</div>
-                    <span className={`text-[13px] font-semibold tracking-wide ${group.accentColor}`}>
-                      {group.label}
-                    </span>
-                    <span className="text-[11px] font-mono text-neutral-600 bg-white/[0.04] border border-white/[0.04] px-2 py-0.5 rounded-full">
-                      {plural(group.photos.length)}
-                    </span>
-                  </button>
-
-                  <button
-                    onClick={() => selectMany(group.photos.map((p) => p.id))}
-                    className="text-[10px] font-mono text-neutral-600 hover:text-white transition-colors uppercase tracking-wider flex items-center gap-1.5 px-2 py-1.5 rounded-lg cursor-pointer"
-                  >
-                    <CheckSquare className="w-3 h-3" strokeWidth={1.5} />
-                    Select group
-                  </button>
-                  {group.key !== 'clean' && (
-                    <button
-                      onClick={() => requestDelete(group.photos.map((p) => p.id), `the ${group.label.toLowerCase()} group`)}
-                      className="text-[10px] font-mono text-neutral-600 hover:text-red-400 transition-colors uppercase tracking-wider flex items-center gap-1.5 px-2 py-1.5 rounded-lg cursor-pointer"
-                    >
-                      <Trash2 className="w-3 h-3" strokeWidth={1.5} />
-                      Discard group
-                    </button>
-                  )}
-                </div>
-
-                {/* Group Photo Grid — collapsible */}
-                {!isCollapsed && (
-                  <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5 gap-2 pl-4 border-l-2 ml-2" style={{
-                    borderColor: group.key === 'clean' ? 'rgba(52,211,153,0.15)' :
-                                 group.key === 'overexposed' ? 'rgba(251,191,36,0.15)' :
-                                 group.key === 'underexposed' ? 'rgba(96,165,250,0.15)' :
-                                 'rgba(251,113,133,0.15)'
-                  }}>
-                    {group.photos.map((photo) => renderCard(photo, true))}
-                  </div>
-                )}
-              </section>
-            )
-          })}
+          <p className="text-[11px] font-mono text-neutral-700 mt-1">Try another category or search</p>
         </div>
       ) : (
-        /* ======= FLAT GRID VIEW ======= */
-        <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-2">
-          {filtered.map((photo) => renderCard(photo))}
+        <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5 gap-2">
+          {filtered.map((photo) => (
+            <PhotoCard
+              key={photo.id}
+              photo={photo}
+              selected={selectedIds.has(photo.id)}
+              selectionMode={selectionMode}
+              onToggleSelect={toggleSelect}
+              onToggleLike={toggleLike}
+              onDiscard={discardOne}
+              onDownload={downloadOne}
+              onPeek={openPeek}
+            />
+          ))}
         </div>
       )}
 
@@ -491,8 +411,8 @@ export function GalleryView({ photos, setPhotos, onGoToUpload }: GalleryViewProp
           </p>
           <div className="flex flex-wrap items-center gap-3">
             <button
-              onClick={() => requestDelete(photos.filter((p) => p.issues.length > 0).map((p) => p.id), 'all flagged photos')}
-              disabled={issueCount === 0}
+              onClick={() => requestDelete(flaggedIds, 'all flagged photos')}
+              disabled={flaggedIds.length === 0}
               className="flex items-center gap-1.5 px-4 py-2 rounded-full text-[12px] font-mono text-neutral-500 border border-white/[0.05] hover:border-red-400/20 hover:text-red-400 hover:bg-red-400/[0.04] transition-all cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
             >
               <Trash2 className="w-3.5 h-3.5" strokeWidth={1.5} />
@@ -507,12 +427,12 @@ export function GalleryView({ photos, setPhotos, onGoToUpload }: GalleryViewProp
               Download liked ({likedPhotos.length})
             </button>
             <button
-              onClick={() => setLiked(new Set(cleanPhotos.map((p) => p.id)), true)}
-              disabled={cleanCount === 0}
+              onClick={() => setLiked(new Set(photos.filter((p) => p.issues.length === 0).map((p) => p.id)), true)}
+              disabled={counts.clean === 0}
               className="flex items-center gap-1.5 px-4 py-2 rounded-full text-[12px] font-mono text-black bg-white hover:scale-105 transition-all cursor-pointer font-semibold disabled:opacity-40 disabled:cursor-not-allowed disabled:hover:scale-100"
             >
               <Heart className="w-3.5 h-3.5" strokeWidth={1.5} />
-              Like all clean photos
+              Like all sharp photos
             </button>
           </div>
         </div>
@@ -562,6 +482,53 @@ export function GalleryView({ photos, setPhotos, onGoToUpload }: GalleryViewProp
               <Trash2 className="w-3.5 h-3.5" strokeWidth={1.5} />
               Delete
             </button>
+          </div>
+        </div>
+      )}
+
+      {/* Press-and-hold preview: the whole frame, uncropped. Ignores the pointer so the release still reaches the page. */}
+      {peek && peekPhoto && (
+        <div className="fixed inset-0 z-[70] flex flex-col items-center justify-center gap-4 p-4 bg-black/90 backdrop-blur-sm pointer-events-none select-none">
+          <div className="relative w-[92vw] h-[80vh]">
+            <img
+              src={peekPhoto.thumbUrl}
+              alt={peekPhoto.fileName}
+              draggable={false}
+              className="absolute inset-0 w-full h-full object-contain"
+            />
+            <img
+              src={peek.url}
+              alt=""
+              draggable={false}
+              onLoad={() => setPeek((p) => (p && p.url === peek.url ? { ...p, loaded: true } : p))}
+              className={`absolute inset-0 w-full h-full object-contain transition-opacity duration-200 ${
+                peek.loaded ? 'opacity-100' : 'opacity-0'
+              }`}
+            />
+          </div>
+          <div className="flex flex-wrap items-center justify-center gap-2 max-w-[92vw]">
+            <span className="text-[13px] font-medium text-white truncate max-w-[60vw]">{peekPhoto.fileName}</span>
+            <span className="text-[10px] font-mono text-white/60 bg-white/[0.06] border border-white/[0.08] px-2 py-0.5 rounded">
+              {peekPhoto.resolution} · {peekPhoto.size}
+            </span>
+            {peekPhoto.issues.length > 0 ? (
+              peekPhoto.issues.map((issue) => {
+                const meta = ISSUE_META[issue]
+                return (
+                  <span
+                    key={issue}
+                    className={`inline-flex items-center gap-1 text-[9px] font-mono font-semibold uppercase tracking-[0.12em] px-2 py-0.5 rounded-full border ${meta.bgColor} ${meta.color} ${meta.borderColor}`}
+                  >
+                    <span className="text-[8px]">{meta.icon}</span>
+                    {meta.label}
+                  </span>
+                )
+              })
+            ) : (
+              <span className="inline-flex items-center gap-1 text-[9px] font-mono font-semibold uppercase tracking-[0.12em] px-2 py-0.5 rounded-full border bg-emerald-400/[0.08] text-emerald-300 border-emerald-400/20">
+                ✓ Sharp
+              </span>
+            )}
           </div>
         </div>
       )}

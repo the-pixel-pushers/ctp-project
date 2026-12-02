@@ -187,6 +187,15 @@ PARAMS: dict[str, list[ParamSpec]] = {
             60.0,
             0.5,
         ),
+        _p(
+            "face_reblur",
+            "Full-res face crispness",
+            "Edge crispness (0-1) the face must keep at full resolution; catches slight shake. 0 = off.",
+            "float",
+            0.0,
+            0.9,
+            0.01,
+        ),
     ],
     "overexposure": [
         _p(
@@ -216,6 +225,24 @@ PARAMS: dict[str, list[ParamSpec]] = {
             0.5,
             0.005,
         ),
+        _p(
+            "face_highlight",
+            "Face highlight cutoff",
+            "A face whose brightest 1% is above this luma is OVEREXPOSED, however dark the room (0 = off).",
+            "float",
+            0,
+            255,
+            1,
+        ),
+        _p(
+            "face_brightness",
+            "Face brightness cutoff",
+            "A face whose mean luma is above this is OVEREXPOSED (0 = off).",
+            "float",
+            0,
+            255,
+            1,
+        ),
     ],
     "underexposure": [
         _p(
@@ -244,6 +271,15 @@ PARAMS: dict[str, list[ParamSpec]] = {
             0.005,
             0.5,
             0.005,
+        ),
+        _p(
+            "face_darkness",
+            "Face darkness cutoff",
+            "When a face is found it decides: UNDEREXPOSED if its mean luma is below this (0 = off).",
+            "float",
+            0,
+            120,
+            1,
         ),
     ],
 }
@@ -351,6 +387,10 @@ SLIDERS: list[SliderSpec] = [
             _level("Default", underexposure={"brightness_threshold": 80, "shadow_ratio": 0.06}),
             _level("Tolerant", underexposure={"brightness_threshold": 70, "shadow_ratio": 0.10}),
             _level("Very tolerant", underexposure={"brightness_threshold": 60, "shadow_ratio": 0.15}),
+            # Low-key shoots (dark runway, stage): only near-black frames count. On 196 hand-labeled
+            # runway photos (mean luma 19-104), Default flagged 112 of which 98 were wrong; this level
+            # caught 14 of 16 labeled underexposed with 9 false alarms.
+            _level("Low-key", underexposure={"brightness_threshold": 34, "shadow_ratio": 0.04}),
         ],
     ),
     # Calibrated on 4,319 real landscape photos (see the "Blur analyzer" notes in backend/CLAUDE.md):
@@ -391,19 +431,45 @@ SLIDERS: list[SliderSpec] = [
             ),
         ],
     ),
-    # Calibrated on 67 hand-labeled bokeh/portrait photos (Test_photos/bokeh): sharp faces read
-    # 11.8-150, missed-focus faces 1.5-8.8 with one at 12.1. At 10, Portrait errors fell from 13 to 6;
-    # five of those have no detectable face, one soft face reads 12.1. Photos without a face are judged exactly as before.
+    # face_sharpness (proxy face) calibrated on 67 hand-labeled bokeh/portrait photos (Test_photos/bokeh):
+    # sharp faces read 11.8-150, missed-focus faces 1.5-8.8 with one at 12.1. At 10, Portrait errors fell
+    # from 13 to 6; five of those have no detectable face, one soft face reads 12.1.
+    # face_reblur (full-resolution face, used instead when the original is larger than the proxy)
+    # calibrated on 196 labeled 61 MP runway photos: 0.43 / 0.45 / 0.47 caught 15 / 19 / 20 of 32
+    # blurry with 4 / 5 / 12 false alarms. Photos without a face are judged exactly as before.
     SliderSpec(
         id="face_focus",
         label="Face focus",
         description="In portraits, judge sharpness on the detected face instead of the sharpest area.",
         default_level=0,
         levels=[
-            _level("Off", blur={"face_sharpness": 0}),
-            _level("Lenient", blur={"face_sharpness": 8}),
-            _level("On", blur={"face_sharpness": 10}),
-            _level("Strict", blur={"face_sharpness": 13}),
+            _level("Off", blur={"face_sharpness": 0, "face_reblur": 0}),
+            _level("Lenient", blur={"face_sharpness": 8, "face_reblur": 0.43}),
+            _level("On", blur={"face_sharpness": 10, "face_reblur": 0.45}),
+            _level("Strict", blur={"face_sharpness": 13, "face_reblur": 0.47}),
+        ],
+    ),
+    # Calibrated on 196 hand-labeled runway photos (dark venue, spot-lit models), where the frame
+    # mostly shows the room: frame rules caught 0 of 13 overexposed photos and flagged 9 lit models as
+    # underexposed. On the face (>= MIN_FACE_WIDTH): overexposed 9 of 13 with 1 false alarm,
+    # underexposed 12 of 16 with 2 (frame rule for photos without a face). None of 39 normally lit
+    # stock portraits (Test_photos/bokeh) was flagged (face means 40-151, face highlights <= 239).
+    SliderSpec(
+        id="face_exposure",
+        label="Judge exposure on the face",
+        description="In dark venues, judge over- and underexposure on the face instead of the whole frame.",
+        default_level=0,
+        levels=[
+            _level(
+                "Off",
+                overexposure={"face_highlight": 0, "face_brightness": 0},
+                underexposure={"face_darkness": 0},
+            ),
+            _level(
+                "On",
+                overexposure={"face_highlight": 240, "face_brightness": 160},
+                underexposure={"face_darkness": 22},
+            ),
         ],
     ),
 ]
@@ -446,6 +512,10 @@ PRESETS: list[PresetSpec] = [
         # Default separation (20x), not High (30x): on 28 hand-labeled bokeh photos, 30x rejected a
         # sharp portrait at 20.8x while no blurry photo got through at 20x (closest: 17.2x).
         sharp_area=3,
+        # Low-key: portrait shoots are often deliberately dark (runway, stage), see shadow_tolerance;
+        # exposure is judged on the face when one is found, the frame rule (Low-key) otherwise.
+        shadow_tolerance=5,
+        face_exposure=1,
     ),
     _preset(
         "wildlife",
