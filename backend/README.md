@@ -13,7 +13,7 @@ python -m venv .venv
 ## Run
 
 ```powershell
-.venv\Scripts\uvicorn app.main:app --reload
+.venv\Scripts\uvicorn app.main:app --reload --reload-dir app
 ```
 
 Interactive docs: http://localhost:8000/docs

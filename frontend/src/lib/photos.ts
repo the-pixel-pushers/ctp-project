@@ -13,6 +13,11 @@ export interface Photo {
   issues: QualityIssue[]
   /** Raw backend flags, e.g. { blur: 'SHALLOW_FOCUS', overexposure: 'OK' } */
   flags: Record<string, string>
+  /** Top content category from the classification analyzer, e.g. 'animals' or 'uncategorized'.
+   *  null when classification is switched off on the backend or failed for this photo. */
+  category: string | null
+  /** The classifier's confidence in `category`, 0-1. */
+  categoryConfidence: number | null
   liked: boolean
   dateAdded: string
 }

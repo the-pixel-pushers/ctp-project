@@ -10,7 +10,7 @@ import {
   type Photo,
   type StagedFile,
 } from '../lib/photos'
-import { cullPhotos, issuesFromAnalyses } from '../lib/api'
+import { categoryFromAnalyses, cullPhotos, issuesFromAnalyses } from '../lib/api'
 
 interface UploadViewProps {
   onAnalyzed: (photos: Photo[]) => void
@@ -91,6 +91,7 @@ export function UploadView({ onAnalyzed }: UploadViewProps) {
           resolution: staged.resolution,
           size: staged.size,
           issues: issuesFromAnalyses(result.analyses),
+          ...categoryFromAnalyses(result.analyses),
           flags: Object.fromEntries(
             Object.entries(result.analyses).map(([name, a]) => [name, a.flag ?? 'ERROR'])
           ),

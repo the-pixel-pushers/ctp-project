@@ -1,9 +1,14 @@
-import cv2
-import numpy as np
-import pytest
-from fastapi.testclient import TestClient
+import os
 
-from app.main import create_app
+# The real CLIP model needs torch + a ~600 MB download; unit tests use a fake encoder instead.
+os.environ["PHOTOSORT_CLASSIFY_ENABLED"] = "false"
+
+import cv2  # noqa: E402
+import numpy as np  # noqa: E402
+import pytest  # noqa: E402
+from fastapi.testclient import TestClient  # noqa: E402
+
+from app.main import create_app  # noqa: E402
 
 
 def sharp_image(width: int = 800, height: int = 600) -> np.ndarray:

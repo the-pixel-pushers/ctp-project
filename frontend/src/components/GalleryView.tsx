@@ -18,13 +18,17 @@ import {
   CheckSquare,
   X,
   Loader2,
+  Shapes,
 } from 'lucide-react'
 import { ISSUE_META, type Photo } from '../lib/photos'
+import { UNCATEGORIZED, categoryLabel, sortCategories } from '../lib/categories'
+import { CategoryIcon } from './CategoryIcon'
 import { downloadPhotos } from '../lib/download'
 import { PhotoCard } from './PhotoCard'
 
 type FilterMode = 'all' | 'liked' | 'overexposed' | 'underexposed' | 'blurry' | 'clean' | 'issues'
 type ViewMode = 'grouped' | 'flat'
+type GroupBy = 'quality' | 'subject'
 
 interface IssueGroup {
   key: string
@@ -33,8 +37,13 @@ interface IssueGroup {
   accentColor: string
   accentBg: string
   accentBorder: string
+  /** Colour of the vertical line beside the group's photos. */
+  lineColor: string
   photos: Photo[]
 }
+
+/** Photos the classifier didn't label (or that weren't classified at all) share one bucket. */
+const subjectOf = (p: Photo) => p.category ?? UNCATEGORIZED
 
 interface PendingDelete {
   ids: string[]
@@ -53,6 +62,9 @@ export function GalleryView({ photos, setPhotos, onGoToUpload }: GalleryViewProp
   const [searchQuery, setSearchQuery] = useState('')
   const [filterMode, setFilterMode] = useState<FilterMode>('all')
   const [viewMode, setViewMode] = useState<ViewMode>('grouped')
+  const [groupBy, setGroupBy] = useState<GroupBy>('quality')
+  /** null = any subject. Combines (AND) with the quality filter. */
+  const [subjectFilter, setSubjectFilter] = useState<string | null>(null)
   const [collapsedGroups, setCollapsedGroups] = useState<Set<string>>(new Set())
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set())
   const [lastSelectedId, setLastSelectedId] = useState<string | null>(null)
@@ -113,12 +125,33 @@ export function GalleryView({ photos, setPhotos, onGoToUpload }: GalleryViewProp
     })
   }
 
+  // Subjects present in the gallery. Driven by the data, so categories added on the backend
+  // show up here without any frontend change.
+  const subjectCounts = useMemo(() => {
+    const counts = new Map<string, number>()
+    for (const p of photos) counts.set(subjectOf(p), (counts.get(subjectOf(p)) ?? 0) + 1)
+    return counts
+  }, [photos])
+  const subjects = useMemo(() => sortCategories(subjectCounts), [subjectCounts])
+  // Hide all subject UI when the backend has classification switched off.
+  const hasSubjects = photos.some((p) => p.category !== null)
+  const activeSubjectFilter = subjectFilter !== null && subjectCounts.has(subjectFilter) ? subjectFilter : null
+
   const filtered = useMemo(() => {
     let result = [...photos]
 
     if (searchQuery) {
+      // Matches the file name or the subject, so typing "food" finds food photos.
       const q = searchQuery.toLowerCase()
-      result = result.filter((p) => p.fileName.toLowerCase().includes(q))
+      result = result.filter(
+        (p) =>
+          p.fileName.toLowerCase().includes(q) ||
+          (p.category !== null && categoryLabel(p.category).toLowerCase().includes(q))
+      )
+    }
+
+    if (activeSubjectFilter) {
+      result = result.filter((p) => subjectOf(p) === activeSubjectFilter)
     }
 
     switch (filterMode) {
@@ -143,9 +176,27 @@ export function GalleryView({ photos, setPhotos, onGoToUpload }: GalleryViewProp
     }
 
     return result
-  }, [photos, searchQuery, filterMode])
+  }, [photos, searchQuery, filterMode, activeSubjectFilter])
 
   const groups: IssueGroup[] = useMemo(() => {
+    if (groupBy === 'subject' && hasSubjects) {
+      return subjects
+        .map((subject): IssueGroup => {
+          const neutral = subject === UNCATEGORIZED
+          return {
+            key: `subject:${subject}`,
+            label: categoryLabel(subject),
+            icon: <CategoryIcon category={subject} className="w-4 h-4" strokeWidth={1.5} />,
+            accentColor: neutral ? 'text-neutral-400' : 'text-violet-300',
+            accentBg: neutral ? 'bg-white/[0.02]' : 'bg-violet-400/[0.06]',
+            accentBorder: neutral ? 'border-white/[0.06]' : 'border-violet-400/15',
+            lineColor: neutral ? 'rgba(255,255,255,0.08)' : 'rgba(167,139,250,0.15)',
+            photos: filtered.filter((p) => subjectOf(p) === subject),
+          }
+        })
+        .filter((g) => g.photos.length > 0)
+    }
+
     const overexposed = filtered.filter((p) => p.issues.includes('overexposed'))
     const underexposed = filtered.filter((p) => p.issues.includes('underexposed'))
     const blurry = filtered.filter((p) => p.issues.includes('blurry'))
@@ -161,6 +212,7 @@ export function GalleryView({ photos, setPhotos, onGoToUpload }: GalleryViewProp
         accentColor: 'text-emerald-400',
         accentBg: 'bg-emerald-400/[0.06]',
         accentBorder: 'border-emerald-400/15',
+        lineColor: 'rgba(52,211,153,0.15)',
         photos: clean,
       })
     }
@@ -173,6 +225,7 @@ export function GalleryView({ photos, setPhotos, onGoToUpload }: GalleryViewProp
         accentColor: ISSUE_META.overexposed.color,
         accentBg: ISSUE_META.overexposed.bgColor,
         accentBorder: ISSUE_META.overexposed.borderColor,
+        lineColor: 'rgba(251,191,36,0.15)',
         photos: overexposed,
       })
     }
@@ -185,6 +238,7 @@ export function GalleryView({ photos, setPhotos, onGoToUpload }: GalleryViewProp
         accentColor: ISSUE_META.underexposed.color,
         accentBg: ISSUE_META.underexposed.bgColor,
         accentBorder: ISSUE_META.underexposed.borderColor,
+        lineColor: 'rgba(96,165,250,0.15)',
         photos: underexposed,
       })
     }
@@ -197,12 +251,13 @@ export function GalleryView({ photos, setPhotos, onGoToUpload }: GalleryViewProp
         accentColor: ISSUE_META.blurry.color,
         accentBg: ISSUE_META.blurry.bgColor,
         accentBorder: ISSUE_META.blurry.borderColor,
+        lineColor: 'rgba(251,113,133,0.15)',
         photos: blurry,
       })
     }
 
     return result
-  }, [filtered])
+  }, [filtered, groupBy, hasSubjects, subjects])
 
   /* ---------------- Selection ---------------- */
 
@@ -345,6 +400,26 @@ export function GalleryView({ photos, setPhotos, onGoToUpload }: GalleryViewProp
             Select all
           </button>
 
+          {/* Group by: quality issues or photo subject (only meaningful in the grouped view) */}
+          {hasSubjects && viewMode === 'grouped' && (
+            <div className="flex items-center border border-white/[0.05] rounded-xl bg-white/[0.03] p-1">
+              {(['quality', 'subject'] as const).map((mode) => (
+                <button
+                  key={mode}
+                  onClick={() => setGroupBy(mode)}
+                  className={`flex items-center gap-2 px-3 py-2 rounded-lg text-[12px] font-medium transition-all duration-200 cursor-pointer ${
+                    groupBy === mode ? 'bg-white text-black' : 'text-neutral-600 hover:text-neutral-300'
+                  }`}
+                >
+                  {mode === 'quality'
+                    ? <><ShieldCheck className="w-4 h-4" strokeWidth={1.5} />Quality</>
+                    : <><Shapes className="w-4 h-4" strokeWidth={1.5} />Subject</>
+                  }
+                </button>
+              ))}
+            </div>
+          )}
+
           {/* View Toggle */}
           <div className="flex items-center border border-white/[0.05] rounded-xl bg-white/[0.03] p-1">
             <button
@@ -395,6 +470,36 @@ export function GalleryView({ photos, setPhotos, onGoToUpload }: GalleryViewProp
             </button>
           ))}
         </div>
+
+        {/* Subject chips (from the classification analyzer) */}
+        {hasSubjects && (
+          <div className="flex items-center gap-2 flex-wrap">
+            <span className="text-[10px] font-mono text-neutral-600 uppercase tracking-wider mr-1">
+              Subject
+            </span>
+            {[null, ...subjects].map((subject) => {
+              const active = activeSubjectFilter === subject
+              return (
+                <button
+                  key={subject ?? 'any'}
+                  // Clicking the active subject again clears it.
+                  onClick={() => setSubjectFilter(active ? null : subject)}
+                  className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full text-[11px] font-mono tracking-wide transition-all duration-200 cursor-pointer border ${
+                    active
+                      ? 'bg-violet-300 text-black border-violet-300/40 font-semibold'
+                      : 'bg-transparent text-neutral-500 border-white/[0.05] hover:text-neutral-200 hover:border-white/[0.1]'
+                  }`}
+                >
+                  {subject && <CategoryIcon category={subject} className="w-3 h-3" strokeWidth={1.5} />}
+                  {subject ? categoryLabel(subject) : 'Any'}
+                  <span className={`text-[9px] ${active ? 'text-black/50' : 'text-neutral-700'}`}>
+                    {subject ? subjectCounts.get(subject) : photos.length}
+                  </span>
+                </button>
+              )
+            })}
+          </div>
+        )}
       </div>
 
       {/* Content */}
@@ -463,12 +568,10 @@ export function GalleryView({ photos, setPhotos, onGoToUpload }: GalleryViewProp
 
                 {/* Group Photo Grid — collapsible */}
                 {!isCollapsed && (
-                  <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5 gap-2 pl-4 border-l-2 ml-2" style={{
-                    borderColor: group.key === 'clean' ? 'rgba(52,211,153,0.15)' :
-                                 group.key === 'overexposed' ? 'rgba(251,191,36,0.15)' :
-                                 group.key === 'underexposed' ? 'rgba(96,165,250,0.15)' :
-                                 'rgba(251,113,133,0.15)'
-                  }}>
+                  <div
+                    className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5 gap-2 pl-4 border-l-2 ml-2"
+                    style={{ borderColor: group.lineColor }}
+                  >
                     {group.photos.map((photo) => renderCard(photo, true))}
                   </div>
                 )}

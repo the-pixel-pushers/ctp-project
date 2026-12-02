@@ -22,6 +22,11 @@ class PreparedImage:
         return cv2.cvtColor(self.proxy, cv2.COLOR_BGR2GRAY)
 
     @cached_property
+    def rgb(self) -> np.ndarray:
+        """RGB channel order, for ML models (e.g. CLIP) that expect it."""
+        return cv2.cvtColor(self.proxy, cv2.COLOR_BGR2RGB)
+
+    @cached_property
     def luma_histogram(self) -> np.ndarray:
         """256-bin histogram of the Y (luma) channel of YCrCb, shared by the exposure analyzers."""
         luma = cv2.cvtColor(self.proxy, cv2.COLOR_BGR2YCrCb)[:, :, 0]

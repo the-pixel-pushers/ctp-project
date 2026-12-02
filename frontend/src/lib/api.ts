@@ -67,3 +67,13 @@ export function issuesFromAnalyses(analyses: Record<string, AnalysisOut>): Quali
   if (analyses.blur?.flag === 'BLURRY') issues.push('blurry')
   return issues
 }
+
+/** The classification analyzer's top category (flag 'ANIMALS' -> 'animals') and its confidence. */
+export function categoryFromAnalyses(analyses: Record<string, AnalysisOut>): {
+  category: string | null
+  categoryConfidence: number | null
+} {
+  const c = analyses.classification
+  if (c?.status !== 'success' || !c.flag) return { category: null, categoryConfidence: null }
+  return { category: c.flag.toLowerCase(), categoryConfidence: c.score }
+}

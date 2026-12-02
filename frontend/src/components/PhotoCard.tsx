@@ -1,6 +1,8 @@
 import { useState } from 'react'
 import { Check, Download, Heart, Trash2 } from 'lucide-react'
 import { ISSUE_META, type Photo } from '../lib/photos'
+import { UNCATEGORIZED, categoryLabel } from '../lib/categories'
+import { CategoryIcon } from './CategoryIcon'
 
 interface PhotoCardProps {
   photo: Photo
@@ -27,6 +29,8 @@ export function PhotoCard({
   const [isHovered, setIsHovered] = useState(false)
   const hasIssues = photo.issues.length > 0
   const showCheckbox = selected || selectionMode || isHovered
+  // "Uncategorized" isn't worth a pill on every card; it's still a group/filter in the gallery.
+  const showCategory = photo.category !== null && photo.category !== UNCATEGORIZED
 
   return (
     <div
@@ -79,6 +83,15 @@ export function PhotoCard({
           ) : (
             <span className="inline-flex items-center gap-1 text-[9px] font-mono font-semibold uppercase tracking-[0.12em] px-2 py-0.5 rounded-full backdrop-blur-md border bg-emerald-400/[0.08] text-emerald-300 border-emerald-400/20">
               ✓ Sharp
+            </span>
+          )}
+          {showCategory && photo.category && (
+            <span
+              title={photo.categoryConfidence != null ? `${Math.round(photo.categoryConfidence * 100)}% confident` : undefined}
+              className="inline-flex items-center gap-1 text-[9px] font-mono font-semibold uppercase tracking-[0.12em] px-2 py-0.5 rounded-full backdrop-blur-md border bg-violet-400/[0.08] text-violet-200 border-violet-400/20"
+            >
+              <CategoryIcon category={photo.category} className="w-2.5 h-2.5" strokeWidth={2} />
+              {categoryLabel(photo.category)}
             </span>
           )}
         </div>
