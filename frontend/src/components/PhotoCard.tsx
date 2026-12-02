@@ -3,7 +3,9 @@ import { Check, Download, Heart, Trash2 } from 'lucide-react'
 import { ISSUE_META, type Photo } from '../lib/photos'
 
 /** How long a press must last before it opens the preview instead of selecting. */
-const HOLD_MS = 400
+const HOLD_MS = 550
+/** The progress ring waits this long before showing, so ordinary clicks don't flash it. */
+const RING_DELAY_MS = 150
 /** Moving further than this (px) during a press counts as a scroll/drag, not a hold. */
 const HOLD_SLOP = 8
 
@@ -42,11 +44,14 @@ export const PhotoCard = memo(function PhotoCard({
   const holdStart = useRef<{ x: number; y: number } | null>(null)
   // Set once a hold opened the preview, so the click fired on release doesn't toggle selection.
   const held = useRef(false)
+  // Drives the progress ring; React skips the re-render when it's already false (plain clicks).
+  const [holding, setHolding] = useState(false)
 
   const cancelHold = () => {
     if (holdTimer.current !== null) window.clearTimeout(holdTimer.current)
     holdTimer.current = null
     holdStart.current = null
+    setHolding(false)
   }
 
   useEffect(() => cancelHold, [])
@@ -57,9 +62,11 @@ export const PhotoCard = memo(function PhotoCard({
     if (e.button !== 0 || (e.target as Element).closest('button')) return
     cancelHold()
     holdStart.current = { x: e.clientX, y: e.clientY }
+    setHolding(true)
     holdTimer.current = window.setTimeout(() => {
       holdTimer.current = null
       held.current = true
+      setHolding(false)
       onPeek(photo.id)
     }, HOLD_MS)
   }
@@ -115,6 +122,33 @@ export const PhotoCard = memo(function PhotoCard({
             selected ? 'bg-violet-500/15 opacity-100' : 'bg-black/30'
           } ${selected || isHovered ? 'opacity-100' : 'opacity-0'}`}
         />
+
+        {/* Press-and-hold progress ring: draws clockwise 12 → 3 → 6 → 9 → 12, closing as the preview opens */}
+        {holding && (
+          <div
+            className="absolute inset-0 z-20 flex items-center justify-center pointer-events-none"
+            style={{ animation: `hold-ring-in 120ms ease-out ${RING_DELAY_MS}ms both` }}
+          >
+            {/* rotate(-90°) moves the stroke's start from 3 o'clock to 12; it then runs clockwise */}
+            <svg viewBox="0 0 48 48" className="w-14 h-14 -rotate-90 drop-shadow-[0_0_6px_rgba(0,0,0,0.6)]">
+              <circle cx="24" cy="24" r="20" fill="rgba(0,0,0,0.35)" stroke="rgba(255,255,255,0.18)" strokeWidth="3" />
+              <circle
+                cx="24"
+                cy="24"
+                r="20"
+                fill="none"
+                stroke="white"
+                strokeWidth="3"
+                strokeLinecap="round"
+                pathLength={100}
+                strokeDasharray="100"
+                style={{
+                  animation: `hold-sweep ${HOLD_MS - RING_DELAY_MS}ms ease-in-out ${RING_DELAY_MS}ms both`,
+                }}
+              />
+            </svg>
+          </div>
+        )}
 
         {/* Issue pills — top left, always visible */}
         <div className="absolute top-2.5 left-2.5 z-20 flex flex-wrap gap-1 pr-24">
