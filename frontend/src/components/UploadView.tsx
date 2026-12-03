@@ -12,6 +12,7 @@ import {
   type StagedFile,
 } from '../lib/photos'
 import { analysisFields, cullPhotos } from '../lib/api'
+import { uploadWidth } from '../lib/upload'
 import { activePreset, type Tuning, type TuningValues } from '../lib/tuning'
 import { ProgressBar } from './ProgressBar'
 import { PresetChips } from './PresetChips'
@@ -98,7 +99,8 @@ export function UploadView({ onAnalyzed, tuning }: UploadViewProps) {
       const results = await cullPhotos(
         toUpload.map((f) => f.file),
         overridesUsed,
-        (done, total) => setAnalyzing({ done, total })
+        (done, total) => setAnalyzing({ done, total }),
+        uploadWidth(catalog, overridesUsed)
       )
       const today = new Date().toISOString().slice(0, 10)
       const analyzed: Photo[] = []

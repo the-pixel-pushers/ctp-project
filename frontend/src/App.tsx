@@ -8,6 +8,7 @@ import { PresetSuggestionBanner, type SuggestionState } from './components/Prese
 import { analysisFields, cullPhotos, suggestPreset, type AnalysisFields } from './lib/api'
 import type { Photo } from './lib/photos'
 import { overridesOf, useTuning, valuesEqual, valuesForPreset, type TuningValues } from './lib/tuning'
+import { uploadWidth } from './lib/upload'
 
 type Tab = 'upload' | 'gallery'
 
@@ -74,7 +75,8 @@ function App() {
       const results = await cullPhotos(
         targets.map((p) => p.file),
         overrides,
-        (done, total) => setReanalyzeProgress({ done, total })
+        (done, total) => setReanalyzeProgress({ done, total }),
+        uploadWidth(tuning.catalog, overrides)
       )
       const updates = new Map<string, AnalysisFields>()
       let failed = 0

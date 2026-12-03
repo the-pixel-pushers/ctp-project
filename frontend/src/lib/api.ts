@@ -1,4 +1,5 @@
 import { mapPool, type Photo, type QualityIssue } from './photos'
+import { shrinkForUpload } from './upload'
 import type { TuningValues } from './tuning'
 
 // In dev, Vite proxies /api to the FastAPI backend (see vite.config.ts).
@@ -58,12 +59,14 @@ const CHUNKS_IN_FLIGHT = 2
 /**
  * Send files to the backend for analysis. Results come back in the same order as `files`.
  * `overrides` are the user's tuned analyzer settings (only values that differ from the server
- * defaults). `onProgress` is called with the number of files analyzed so far.
+ * defaults). `onProgress` is called with the number of files analyzed so far. With `maxWidth`,
+ * wider photos are shrunk before upload (see `uploadWidth`); the result filenames don't change.
  */
 export async function cullPhotos(
   files: File[],
   overrides: TuningValues = {},
-  onProgress?: (done: number, total: number) => void
+  onProgress?: (done: number, total: number) => void,
+  maxWidth?: number
 ): Promise<ImageResult[]> {
   const chunks: File[][] = []
   for (let i = 0; i < files.length; i += CHUNK_SIZE) chunks.push(files.slice(i, i + CHUNK_SIZE))
@@ -72,7 +75,9 @@ export async function cullPhotos(
   onProgress?.(0, files.length)
   const perChunk = await mapPool(chunks, CHUNKS_IN_FLIGHT, async (chunk) => {
     try {
-      const results = await postBatch(chunk, overrides)
+      // Shrinking is throttled inside shrinkForUpload, so chunks in flight share its decode slots.
+      const upload = maxWidth ? await Promise.all(chunk.map((f) => shrinkForUpload(f, maxWidth))) : chunk
+      const results = await postBatch(upload, overrides)
       done += chunk.length
       if (!failed) onProgress?.(done, files.length)
       return results
