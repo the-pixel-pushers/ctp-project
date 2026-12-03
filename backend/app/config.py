@@ -24,7 +24,11 @@ class Settings(BaseSettings):
     allowed_content_types: frozenset[str] = frozenset({"image/jpeg", "image/png"})
     allowed_extensions: frozenset[str] = frozenset({".jpg", ".jpeg", ".png"})
 
+    # Browser origins allowed to call the API. In deployment, set PHOTOSORT_CORS_ORIGINS to a JSON list
+    # (e.g. '["https://photocull.vercel.app"]') and, for Vercel's per-branch preview URLs,
+    # PHOTOSORT_CORS_ORIGIN_REGEX (e.g. 'https://photocull(-[a-z0-9-]+)?\.vercel\.app').
     cors_origins: list[str] = ["http://localhost:5173"]
+    cors_origin_regex: str | None = None
 
 
 @lru_cache

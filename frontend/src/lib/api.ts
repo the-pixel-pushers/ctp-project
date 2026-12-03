@@ -39,7 +39,12 @@ async function postBatch(files: File[], overrides: TuningValues): Promise<ImageR
   try {
     res = await fetch(`${API_BASE}/api/v1/cull-batch`, { method: 'POST', body: form })
   } catch {
-    throw new Error('Could not reach the backend. Is it running on http://localhost:8000?')
+    // A deployed server on a free host sleeps when idle and takes a minute to wake up.
+    throw new Error(
+      API_BASE
+        ? 'Could not reach the analysis server. If it was idle it may be waking up; try again in a minute.'
+        : 'Could not reach the backend. Is it running on http://localhost:8000?'
+    )
   }
   if (!res.ok) {
     const body = await res.json().catch(() => null)
