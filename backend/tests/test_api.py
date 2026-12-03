@@ -103,3 +103,27 @@ def test_client_ids_length_mismatch_rejected(client):
 
 def test_health(client):
     assert client.get("/health").json() == {"status": "ok"}
+
+
+def test_cors_allows_configured_origin_and_pattern(monkeypatch):
+    from fastapi.testclient import TestClient
+
+    from app.config import get_settings
+    from app.main import create_app
+
+    monkeypatch.setenv("PHOTOSORT_CORS_ORIGINS", '["https://photocull.vercel.app"]')
+    monkeypatch.setenv("PHOTOSORT_CORS_ORIGIN_REGEX", r"https://photocull(-[a-z0-9-]+)?\.vercel\.app")
+    get_settings.cache_clear()
+    try:
+        client = TestClient(create_app())
+
+        def allowed(origin: str) -> str | None:
+            res = client.get("/health", headers={"Origin": origin})
+            return res.headers.get("access-control-allow-origin")
+
+        assert allowed("https://photocull.vercel.app") == "https://photocull.vercel.app"
+        preview = "https://photocull-git-feature-deploy-team.vercel.app"
+        assert allowed(preview) == preview
+        assert allowed("https://evil.example.com") is None
+    finally:
+        get_settings.cache_clear()

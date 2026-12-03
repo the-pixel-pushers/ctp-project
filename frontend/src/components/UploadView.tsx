@@ -245,7 +245,7 @@ export function UploadView({ onAnalyzed, tuning }: UploadViewProps) {
           <div className="space-y-5 lg:pb-3">
             <p className="max-w-md text-[17px] leading-relaxed text-neutral-300">
               PhotoCull reads every frame for blur, exposure and subject, stacks the near-duplicates, and leaves the
-              final call to you. Photos are analyzed in memory and never stored.
+              final call to you. Photos are sent to the server only to be analyzed, and never stored.
             </p>
           </div>
         </section>
@@ -357,7 +357,7 @@ export function UploadView({ onAnalyzed, tuning }: UploadViewProps) {
       {!hasBatch && (
         <ul className="grid border-t border-line sm:grid-cols-3">
           {[
-            ['Drop a shoot', 'Hundreds of frames at once. Nothing leaves memory.'],
+            ['Drop a shoot', 'Hundreds of frames at once, shrunk in your browser before upload.'],
             ['Pick a scene', 'Portrait, concert, landscape: presets tune what counts as soft or dark.'],
             ['Keep the sharp ones', 'Pick, reject and rate from the keyboard; stacks fold the bursts away.'],
           ].map(([title, text], i) => (
