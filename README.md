@@ -25,24 +25,23 @@ To use a backend somewhere else, set `VITE_API_URL` (e.g. `VITE_API_URL=http://l
 ## Deployment
 
 The frontend is a static site on **Vercel**; the backend (FastAPI + CLIP, ~2 GB with the model) runs as a
-Docker container on a **Hugging Face Space** (free CPU tier).
+Docker container on **Google Cloud Run**, which scales to zero when idle (light use stays in the free tier).
 
-**Backend** (from the repo root, after committing):
+**Backend** (from the repo root, after committing; needs the gcloud CLI, `gcloud auth login`, and a
+project with billing enabled):
 
 ```bash
-backend/.venv/bin/hf auth login                          # once, with a write token
-backend/scripts/deploy_space.sh <hf-username>/photocull-api
+CORS_ORIGINS='["https://photocull.vercel.app"]' \
+CORS_ORIGIN_REGEX='https://photocull(-[a-z0-9-]+)?\.vercel\.app' \
+backend/scripts/deploy_cloudrun.sh <gcp-project-id>
 ```
 
-The script uploads the committed `backend/` folder and the Space rebuilds the image (about 10 minutes).
-In the Space's *Settings → Variables*, set:
-
-| Variable | Example |
-|---|---|
-| `PHOTOSORT_CORS_ORIGINS` | `["https://photocull.vercel.app"]` |
-| `PHOTOSORT_CORS_ORIGIN_REGEX` | `https://photocull(-[a-z0-9-]+)?\.vercel\.app` (preview deploys) |
+The script enables the needed APIs, builds `backend/Dockerfile` with Cloud Build (about 10 minutes the
+first time) and prints the service URL. The CORS variables are optional; `CORS_ORIGIN_REGEX` admits
+Vercel's per-branch preview URLs. Instances are capped at 2.
 
 **Frontend**: import the repo in Vercel with *Root Directory* `frontend` and the environment variable
-`VITE_API_URL=https://<hf-username>-photocull-api.hf.space`. Vercel redeploys on every push to `main`.
+`VITE_API_URL=<the Cloud Run URL>`. Vercel redeploys on every push to `main`.
 
-Free Spaces sleep after 48 hours without traffic; the first request afterwards takes about a minute.
+The first request after an idle spell starts a container and loads CLIP, so it takes 10–20 seconds.
+`backend/scripts/deploy_space.sh` deploys to a Hugging Face Space instead, which now needs a PRO account.
