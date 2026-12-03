@@ -1,42 +1,53 @@
 @import "tailwindcss";
 
+/*
+ * Direction A, "Riso Ochre". The app stays neutral so photos are judged accurately: warm greys,
+ * paper-coloured text, and ONE accent (burnt orange) reserved for state (picked, active filter,
+ * progress). The landing page is where the hue gets loud; here it only marks decisions.
+ */
 @theme {
-  --font-sans: "Inter", "SF Pro Display", system-ui, -apple-system, sans-serif;
-  --font-mono: "JetBrains Mono", "SF Mono", "Fira Code", ui-monospace, monospace;
+  /* Inter for UI text (crisp at small sizes). Space Grotesk only for display (wordmark, headlines). */
+  --font-sans: "Inter", ui-sans-serif, system-ui, sans-serif;
+  --font-display: "Space Grotesk", ui-sans-serif, system-ui, sans-serif;
+  --font-mono: "JetBrains Mono", "SF Mono", ui-monospace, monospace;
+
+  --color-canvas: #0f0e0d; /* page: near-black, a touch warm */
+  --color-well: #0a0a09; /* photo surround in grid cells and the loupe: a touch darker, neutral */
+  --color-raised: #1a1918; /* bars, selected cells */
+  --color-line: #36342f; /* 1px rules and grid lines */
+  --color-line-strong: #4e4b44;
+  --color-paper: #f1ece2; /* primary text: warm off-white, like the landing page's paper */
+  --color-muted: #b4aea3;
+  --color-dim: #857f75;
+  --color-accent: #c8501e; /* burnt orange */
+  --color-accent-ink: #e2733f; /* the accent as text/line on dark, for contrast */
 }
 
-/* Noise texture overlay for that generative art feel */
-.noise-bg {
-  position: relative;
+/* Thin, flat scrollbars. */
+::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
 }
-.noise-bg::before {
-  content: "";
-  position: absolute;
-  inset: 0;
-  opacity: 0.03;
-  background-image: url("data:image/svg+xml,%3Csvg viewBox='0 0 256 256' xmlns='http://www.w3.org/2000/svg'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.9' numOctaves='4' stitchTiles='stitch'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)' opacity='1'/%3E%3C/svg%3E");
-  background-repeat: repeat;
-  background-size: 256px 256px;
-  pointer-events: none;
-  z-index: 0;
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+::-webkit-scrollbar-thumb {
+  background: var(--color-line-strong);
 }
 
-/* Glow pulse animation for active elements */
-@keyframes glow-pulse {
-  0%, 100% { opacity: 0.4; }
-  50% { opacity: 0.8; }
-}
-.glow-pulse {
-  animation: glow-pulse 3s ease-in-out infinite;
+select option {
+  background: var(--color-raised);
+  color: var(--color-paper);
 }
 
-/* Subtle float animation */
-@keyframes float {
-  0%, 100% { transform: translateY(0); }
-  50% { transform: translateY(-4px); }
-}
-.animate-float {
-  animation: float 6s ease-in-out infinite;
+/* Keyboard hints. */
+kbd {
+  font-family: var(--font-mono);
+  font-size: 10px;
+  line-height: 1;
+  padding: 1px 3px;
+  border: 1px solid var(--color-line-strong);
+  color: var(--color-muted);
 }
 
 /* Press-and-hold ring on gallery cards: the stroke draws clockwise from 12 back round to 12.
@@ -50,23 +61,8 @@
   to   { opacity: 1; transform: scale(1); }
 }
 
-/* Custom scrollbar */
-::-webkit-scrollbar {
-  width: 6px;
-}
-::-webkit-scrollbar-track {
-  background: transparent;
-}
-::-webkit-scrollbar-thumb {
-  background: #333;
-  border-radius: 3px;
-}
-::-webkit-scrollbar-thumb:hover {
-  background: #555;
-}
-
-/* Select dropdown styling for dark mode */
-select option {
-  background: #111;
-  color: #ddd;
+/* Decision toast. */
+@keyframes toast-in {
+  from { opacity: 0; transform: translate(-50%, 6px); }
+  to   { opacity: 1; transform: translate(-50%, 0); }
 }

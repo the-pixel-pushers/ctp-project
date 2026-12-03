@@ -1,4 +1,3 @@
-import { Sparkles } from 'lucide-react'
 import type { PresetSpec } from '../lib/tuning'
 
 interface PresetChipsProps {
@@ -25,15 +24,14 @@ export function PresetChips({ presets, activeId, suggestedId = null, onSelect, d
             onClick={() => onSelect(p)}
             disabled={disabled}
             title={suggested ? `Suggested for this batch. ${p.description}` : p.description}
-            className={`flex items-center gap-1.5 px-3 py-1.5 rounded-full text-[12px] font-medium border transition-colors cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed ${
+            className={`flex items-center gap-1.5 px-3 py-1.5 text-[12px] font-medium border transition-colors cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed ${
               active
                 ? 'bg-white text-black border-white'
                 : suggested
-                  ? 'border-violet-400/50 text-violet-200 hover:text-white hover:border-violet-300'
+                  ? 'border-accent/50 text-accent-ink hover:text-white hover:border-accent'
                   : 'border-white/[0.08] text-neutral-400 hover:text-white hover:border-white/[0.2]'
             }`}
           >
-            {suggested && <Sparkles className="w-3 h-3" strokeWidth={1.5} />}
             {p.label}
           </button>
         )

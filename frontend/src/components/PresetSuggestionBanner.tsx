@@ -1,4 +1,4 @@
-import { Loader2, Sparkles, Undo2, X } from 'lucide-react'
+import { Loader2, Undo2, X } from 'lucide-react'
 import type { PresetSuggestion } from '../lib/api'
 
 export type SuggestionState =
@@ -28,8 +28,7 @@ export function PresetSuggestionBanner({
   onDismiss,
 }: PresetSuggestionBannerProps) {
   return (
-    <div className="mb-6 flex flex-wrap items-center gap-3 px-4 py-3 rounded-xl border border-violet-400/20 bg-violet-500/[0.06] text-violet-200 text-[13px]">
-      <Sparkles className="w-4 h-4 flex-shrink-0" strokeWidth={1.5} />
+    <div className="flex flex-wrap items-center gap-3 px-4 py-3 border border-accent/20 bg-accent/[0.06] text-accent-ink text-[13px]">
 
       {state.kind === 'offer' ? (
         <>
@@ -39,12 +38,12 @@ export function PresetSuggestionBanner({
               session ({pct(state.suggestion.confidence)}).
             </p>
             {state.suggestion.reasons.map((reason) => (
-              <p key={reason} className="text-[12px] text-violet-300/80">
+              <p key={reason} className="text-[12px] text-accent-ink/80">
                 {reason}.
               </p>
             ))}
             {state.suggestion.alternatives.length > 0 && (
-              <div className="flex flex-wrap items-center gap-1.5 pt-1 text-[11px] text-violet-300/70">
+              <div className="flex flex-wrap items-center gap-1.5 pt-1 text-[11px] text-accent-ink/70">
                 Also possible:
                 {state.suggestion.alternatives.map((alt) => (
                   <button
@@ -52,7 +51,7 @@ export function PresetSuggestionBanner({
                     onClick={() => onAccept(alt.preset_id)}
                     disabled={isReanalyzing}
                     title={`Switch to ${labelFor(alt.preset_id)} and re-analyze`}
-                    className="px-2 py-0.5 rounded-full border border-violet-300/20 hover:border-violet-300/50 hover:text-white cursor-pointer disabled:opacity-50"
+                    className="px-2 py-0.5 border border-accent/20 hover:border-accent/50 hover:text-white cursor-pointer disabled:opacity-50"
                   >
                     {labelFor(alt.preset_id)} ({pct(alt.confidence)})
                   </button>
@@ -63,7 +62,7 @@ export function PresetSuggestionBanner({
           <button
             onClick={() => onAccept(state.suggestion.preset_id)}
             disabled={isReanalyzing}
-            className="flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-white text-black text-[12px] font-semibold cursor-pointer disabled:opacity-50"
+            className="flex items-center gap-1.5 px-3 py-1.5 bg-white text-black text-[12px] font-semibold cursor-pointer disabled:opacity-50"
           >
             {isReanalyzing && <Loader2 className="w-3 h-3 animate-spin" />}
             Switch &amp; re-analyze
@@ -79,7 +78,7 @@ export function PresetSuggestionBanner({
             <button
               onClick={onUndo}
               disabled={isReanalyzing}
-              className="flex items-center gap-1.5 px-3 py-1.5 rounded-full border border-violet-300/30 text-[12px] font-semibold hover:border-violet-300/60 hover:text-white cursor-pointer disabled:opacity-50"
+              className="flex items-center gap-1.5 px-3 py-1.5 border border-accent/30 text-[12px] font-semibold hover:border-accent/60 hover:text-white cursor-pointer disabled:opacity-50"
             >
               <Undo2 className="w-3 h-3" strokeWidth={1.5} />
               Undo
@@ -88,7 +87,7 @@ export function PresetSuggestionBanner({
         </>
       )}
 
-      <button onClick={onDismiss} aria-label="Dismiss suggestion" className="p-1 rounded hover:bg-white/[0.06] cursor-pointer">
+      <button onClick={onDismiss} aria-label="Dismiss suggestion" className="p-1 hover:bg-white/[0.06] cursor-pointer">
         <X className="w-3.5 h-3.5" strokeWidth={1.5} />
       </button>
     </div>

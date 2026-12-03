@@ -101,3 +101,19 @@ def test_read_exif_never_raises():
 def test_prepare_image_keeps_raw_bytes_for_exif():
     raw = camera_jpeg(**{"0x8827": 3200})
     assert prepare_image(raw, 1000).exif == {"iso": 3200.0}
+
+
+def test_face_count_ignores_background_faces():
+    image = PreparedImage(sharp_image(800, 600))
+    # 10%, 5% and 2.5% of the frame wide: the last is a background person
+    image.__dict__["faces"] = [Face(0, 0, 80, 80, 0.9), Face(200, 0, 40, 40, 0.9), Face(400, 0, 20, 20, 0.9)]
+    assert SceneAnalyzer().analyze(image).metrics["face_count"] == 2.0
+
+
+def test_read_exif_capture_time_reads_camera_clock_as_utc():
+    raw = camera_jpeg(**{"0x9003": "2024:06:01 14:30:00"})
+    assert read_exif(raw)["capture_time"] == 1717252200.0
+
+
+def test_read_exif_skips_malformed_capture_time():
+    assert "capture_time" not in read_exif(camera_jpeg(**{"0x9003": "not a date"}))

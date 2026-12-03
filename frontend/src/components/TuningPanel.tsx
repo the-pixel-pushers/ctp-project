@@ -19,7 +19,7 @@ function ResetButton({ onClick, title }: { onClick: () => void; title: string })
       onClick={onClick}
       title={title}
       aria-label={title}
-      className="p-1 rounded text-neutral-500 hover:text-white hover:bg-white/[0.06] transition-colors cursor-pointer"
+      className="p-1 text-neutral-500 hover:text-white hover:bg-white/[0.06] transition-colors cursor-pointer"
     >
       <RotateCcw className="w-3 h-3" strokeWidth={1.5} />
     </button>
@@ -37,7 +37,7 @@ export function TuningPanel({
   const [open, setOpen] = useState(false)
 
   if (error) {
-    return <p className="mb-6 text-[11px] font-mono text-neutral-600">{error}</p>
+    return <p className="text-[12px] text-neutral-600">{error}</p>
   }
   if (!catalog) return null
 
@@ -46,20 +46,20 @@ export function TuningPanel({
   const modifiedCount = catalog.sliders.filter((s) => currentLevel(values, s) !== s.default_level).length
 
   return (
-    <section className="mb-8 rounded-2xl border border-white/[0.06] bg-white/[0.02]">
+    <section className="border border-line">
       <button
         onClick={() => setOpen((o) => !o)}
         aria-expanded={open}
-        className="w-full flex items-center gap-3 px-4 py-3 cursor-pointer"
+        className="w-full flex items-center gap-3 px-4 py-2.5 hover:bg-white/[0.03] transition-colors cursor-pointer"
       >
         <SlidersHorizontal className="w-4 h-4 text-neutral-500" strokeWidth={1.5} />
-        <span className="text-[13px] font-semibold text-neutral-300">Detection tuning</span>
-        <span className="font-mono text-[11px] px-2 py-0.5 rounded-full border border-white/[0.06] bg-white/[0.03] text-neutral-400">
+        <span className="text-[13px] font-semibold text-neutral-200">Detection tuning</span>
+        <span className="font-mono text-[11px] px-2 py-0.5 border border-line text-neutral-400">
           {preset ? preset.label : 'Custom'}
         </span>
         {isModified && (
-          <span className="flex items-center gap-1.5 text-[11px] font-mono text-violet-300" title="Differs from defaults">
-            <span className="w-1.5 h-1.5 rounded-full bg-violet-400" />
+          <span className="flex items-center gap-1.5 text-[11px] font-mono text-accent-ink" title="Differs from defaults">
+            <span className="w-1.5 h-1.5 bg-accent" />
             {modifiedCount > 0 ? `${modifiedCount} changed` : 'changed'}
           </span>
         )}
@@ -70,10 +70,10 @@ export function TuningPanel({
       </button>
 
       {open && (
-        <div className="px-4 pb-4 space-y-5 border-t border-white/[0.04] pt-4">
+        <div className="px-4 pb-4 space-y-5 border-t border-line pt-4">
           {/* Presets */}
           <div className="space-y-2">
-            <p className="text-[11px] font-mono uppercase tracking-wider text-neutral-600">Scene preset</p>
+            <p className="text-[12px] font-medium text-neutral-400">Scene preset</p>
             <PresetChips
               presets={catalog.presets}
               activeId={preset?.id ?? null}
@@ -93,7 +93,7 @@ export function TuningPanel({
                     <label htmlFor={`slider-${slider.id}`} className="text-[12px] font-medium text-neutral-300">
                       {slider.label}
                     </label>
-                    {!isDefault && <span className="w-1.5 h-1.5 rounded-full bg-violet-400" title="Changed" />}
+                    {!isDefault && <span className="w-1.5 h-1.5 bg-accent" title="Changed" />}
                     <span className="ml-auto text-[11px] font-mono text-neutral-500">
                       {level === null ? 'Custom' : slider.levels[level].label}
                     </span>
@@ -109,7 +109,7 @@ export function TuningPanel({
                     step={1}
                     value={level ?? slider.default_level}
                     onChange={(e) => tuning.setLevel(slider, Number(e.target.value))}
-                    className="w-full accent-violet-400 cursor-pointer"
+                    className="w-full accent-[var(--color-accent)] cursor-pointer"
                   />
                   <p className="text-[11px] text-neutral-600">{slider.description}</p>
                 </div>
@@ -122,7 +122,7 @@ export function TuningPanel({
             <button
               onClick={tuning.resetAll}
               disabled={!isModified}
-              className="flex items-center gap-1.5 px-3 py-1.5 rounded-full text-[12px] font-medium border border-white/[0.08] text-neutral-400 hover:text-white hover:border-white/[0.2] transition-colors cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
+              className="flex items-center gap-1.5 px-3 py-1.5 text-[12px] font-medium border border-line text-neutral-400 hover:text-white hover:border-line-strong transition-colors cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
             >
               <RotateCcw className="w-3 h-3" strokeWidth={1.5} />
               Reset all to defaults
@@ -131,7 +131,7 @@ export function TuningPanel({
               <button
                 onClick={onReanalyze}
                 disabled={isReanalyzing}
-                className="flex items-center gap-1.5 px-4 py-1.5 rounded-full text-[12px] font-semibold bg-white text-black hover:scale-105 transition-transform cursor-pointer disabled:opacity-50 disabled:hover:scale-100"
+                className="flex items-center gap-1.5 px-4 py-1.5 text-[12px] font-semibold bg-white text-black hover:bg-neutral-200 transition-colors cursor-pointer disabled:opacity-50"
               >
                 {isReanalyzing ? (
                   <Loader2 className="w-3 h-3 animate-spin" />
