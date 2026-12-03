@@ -1,4 +1,5 @@
-import { mapPool, type Photo, type QualityIssue } from './photos'
+import { sendInBatches } from './batching'
+import type { Photo, QualityIssue } from './photos'
 import { shrinkForUpload } from './upload'
 import type { TuningValues } from './tuning'
 
@@ -55,11 +56,17 @@ async function postBatch(files: File[], overrides: TuningValues): Promise<ImageR
 }
 
 /**
- * Files per request. Small chunks let the progress bar move steadily; two requests in flight keep
- * the backend's worker pool busy while the next chunk uploads.
+ * Files per request. Small batches let the progress bar move steadily; two requests in flight keep
+ * the backend's worker pool busy while the next batch uploads.
  */
-const CHUNK_SIZE = Math.min(8, MAX_FILES_PER_BATCH)
-const CHUNKS_IN_FLIGHT = 2
+const BATCH_FILES = Math.min(8, MAX_FILES_PER_BATCH)
+const BATCHES_IN_FLIGHT = 2
+/**
+ * Bytes of photos per request. Cloud Run rejects request bodies over 32 MiB with a 413 that carries no
+ * CORS headers, so the browser only sees a network error; this leaves room for multipart overhead.
+ * A single photo over the budget (originals are capped at 25 MB) still goes, alone.
+ */
+const BATCH_BYTES = 24 * 1024 * 1024
 
 /**
  * Send files to the backend for analysis. Results come back in the same order as `files`.
@@ -73,25 +80,15 @@ export async function cullPhotos(
   onProgress?: (done: number, total: number) => void,
   maxWidth?: number
 ): Promise<ImageResult[]> {
-  const chunks: File[][] = []
-  for (let i = 0; i < files.length; i += CHUNK_SIZE) chunks.push(files.slice(i, i + CHUNK_SIZE))
-  let done = 0
-  let failed = false // a chunk still in flight after a failure must not revive the caller's progress UI
   onProgress?.(0, files.length)
-  const perChunk = await mapPool(chunks, CHUNKS_IN_FLIGHT, async (chunk) => {
-    try {
-      // Shrinking is throttled inside shrinkForUpload, so chunks in flight share its decode slots.
-      const upload = maxWidth ? await Promise.all(chunk.map((f) => shrinkForUpload(f, maxWidth))) : chunk
-      const results = await postBatch(upload, overrides)
-      done += chunk.length
-      if (!failed) onProgress?.(done, files.length)
-      return results
-    } catch (e) {
-      failed = true
-      throw e
-    }
-  })
-  return perChunk.flat()
+  return sendInBatches(
+    files.length,
+    // Shrinking is throttled inside shrinkForUpload; the lookahead keeps a batch ready while one uploads.
+    (i) => (maxWidth ? shrinkForUpload(files[i], maxWidth) : Promise.resolve(files[i])),
+    (batch) => postBatch(batch, overrides),
+    { maxFiles: BATCH_FILES, maxBytes: BATCH_BYTES, inFlight: BATCHES_IN_FLIGHT, lookahead: BATCH_FILES + 2 },
+    (done) => onProgress?.(done, files.length)
+  )
 }
 
 export interface PresetSuggestion {
