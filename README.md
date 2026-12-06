@@ -380,10 +380,6 @@ Built by **the Pixel Pushers**:
 - Bismar
 - PawelC4
 - Aditta Kirttania
+- Oludemilade Lekan
 
-## Acknowledgments
 
-- [OpenCLIP](https://github.com/mlfoundations/open_clip) for zero-shot subject tagging
-- [YuNet](https://github.com/opencv/opencv_zoo/tree/main/models/face_detection_yunet) face detector from the OpenCV model zoo (MIT)
-- [lucide](https://lucide.dev) for the icons
-- Demo photos from [Pexels](https://www.pexels.com) and [Pixabay](https://pixabay.com). A few were blurred or darkened on purpose for the demo.
