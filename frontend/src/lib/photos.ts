@@ -52,7 +52,12 @@ export interface StagedFile {
 
 export const ACCEPTED_TYPES = ['image/jpeg', 'image/png']
 export const ACCEPTED_EXTENSIONS = ['.jpg', '.jpeg', '.png']
-export const MAX_FILE_BYTES = 25 * 1024 * 1024
+/**
+ * Cap on the original photo. Originals are shrunk in the browser before upload (see `shrinkForUpload`),
+ * so this is not the server's limit; it bounds browser memory (a 100 MB JPEG is ~100+ MP decoded).
+ */
+export const MAX_FILE_BYTES = 100 * 1024 * 1024
+export const MAX_FILE_LABEL = '100 MB'
 
 export const ISSUE_META: Record<QualityIssue, { label: string; color: string; bgColor: string; borderColor: string; icon: string }> = {
   overexposed: {

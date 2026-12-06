@@ -4,6 +4,7 @@ import {
   ACCEPTED_EXTENSIONS,
   ACCEPTED_TYPES,
   MAX_FILE_BYTES,
+  MAX_FILE_LABEL,
   formatSize,
   isAcceptedFile,
   makeThumbnail,
@@ -64,7 +65,7 @@ export function UploadView({ onAnalyzed, tuning }: UploadViewProps) {
         async (file): Promise<StagedFile> => {
           const base = { id: crypto.randomUUID(), file, fileName: file.name, size: formatSize(file.size) }
           if (file.size > MAX_FILE_BYTES) {
-            return { ...base, thumbUrl: '', hash: [], resolution: '—', status: 'error', error: 'Larger than 25 MB' }
+            return { ...base, thumbUrl: '', hash: [], resolution: '—', status: 'error', error: `Larger than ${MAX_FILE_LABEL}` }
           }
           try {
             return { ...base, ...(await makeThumbnail(file)), status: 'ready' }
@@ -218,7 +219,7 @@ export function UploadView({ onAnalyzed, tuning }: UploadViewProps) {
                   {isDragging ? 'Release to add' : 'Drop a shoot here'}
                 </p>
                 <div className="flex items-stretch self-start sm:self-auto">
-                  <span className="hidden items-center bg-well px-4 text-[13px] text-neutral-400 sm:flex">JPG or PNG, up to 25 MB</span>
+                  <span className="hidden items-center bg-well px-4 text-[13px] text-neutral-400 sm:flex">JPG or PNG, up to {MAX_FILE_LABEL}</span>
                   <span className="flex items-center gap-2 bg-white px-5 py-3 text-[14px] font-semibold text-black transition-colors group-hover:bg-accent group-hover:text-white">
                     Browse files
                     <ArrowRight className="h-4 w-4 transition-transform duration-150 group-hover:translate-x-0.5" strokeWidth={2} />

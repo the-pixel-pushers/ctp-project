@@ -3,7 +3,7 @@ import type { Catalog, TuningValues } from './tuning'
 
 /**
  * Upload copies. The backend analyzes a 1000 px-wide proxy of each photo (PHOTOSORT_PROXY_MAX_WIDTH),
- * so sending a 25 MB original mostly ships pixels it throws away. Photos wider than the width below
+ * so sending a 40 MB original mostly ships pixels it throws away. Photos wider than the width below
  * are shrunk in the browser first, keeping their EXIF. The original File stays in the gallery for
  * the loupe and downloads; only the upload is smaller.
  */

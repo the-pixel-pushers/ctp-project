@@ -64,9 +64,33 @@ const BATCHES_IN_FLIGHT = 2
 /**
  * Bytes of photos per request. Cloud Run rejects request bodies over 32 MiB with a 413 that carries no
  * CORS headers, so the browser only sees a network error; this leaves room for multipart overhead.
- * A single photo over the budget (originals are capped at 25 MB) still goes, alone.
  */
 const BATCH_BYTES = 24 * 1024 * 1024
+/**
+ * Largest single upload. Must not exceed PHOTOSORT_MAX_FILE_BYTES on the backend, and stays under
+ * Cloud Run's 32 MiB request cap. Originals may be bigger (see MAX_FILE_BYTES): they are shrunk first,
+ * and a copy still over this (shrinking failed, or a huge PNG) is reported as an error, not sent.
+ */
+const MAX_UPLOAD_BYTES = 25 * 1024 * 1024
+
+/** Post the files that fit; the rest get an error result without a request. Order is kept. */
+async function postFitting(files: File[], overrides: TuningValues): Promise<ImageResult[]> {
+  const fits = (f: File) => f.size <= MAX_UPLOAD_BYTES
+  const toSend = files.filter(fits)
+  const sent = toSend.length > 0 ? await postBatch(toSend, overrides) : []
+  if (sent.length !== toSend.length) throw new Error(`Expected ${toSend.length} results, got ${sent.length}`)
+  let k = 0
+  return files.map((f) =>
+    fits(f)
+      ? sent[k++]
+      : {
+          filename: f.name,
+          status: 'error',
+          analyses: {},
+          error: 'Too large to upload, even after shrinking (limit 25 MB)',
+        }
+  )
+}
 
 /**
  * Send files to the backend for analysis. Results come back in the same order as `files`.
@@ -85,7 +109,7 @@ export async function cullPhotos(
     files.length,
     // Shrinking is throttled inside shrinkForUpload; the lookahead keeps a batch ready while one uploads.
     (i) => (maxWidth ? shrinkForUpload(files[i], maxWidth) : Promise.resolve(files[i])),
-    (batch) => postBatch(batch, overrides),
+    (batch) => postFitting(batch, overrides),
     { maxFiles: BATCH_FILES, maxBytes: BATCH_BYTES, inFlight: BATCHES_IN_FLIGHT, lookahead: BATCH_FILES + 2 },
     (done) => onProgress?.(done, files.length)
   )
