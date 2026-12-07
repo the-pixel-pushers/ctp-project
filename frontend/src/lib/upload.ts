@@ -49,17 +49,55 @@ function release(): void {
 }
 
 /**
+ * Upload copies are remembered per original, so re-analyzing the gallery skips the decode and
+ * re-encode (seconds per 60 MP photo). Entries go when the original File is garbage collected (the
+ * photo left the gallery). Copies held stay under CACHE_BYTES; past that, new copies aren't kept.
+ */
+const CACHE_BYTES = 512 * 1024 * 1024
+interface CacheEntry {
+  width: number
+  copy: File
+  /** Bytes this entry adds (0 when the copy is the original); shared with `released`. */
+  held: { bytes: number }
+}
+const cache = new WeakMap<File, CacheEntry>()
+let cachedBytes = 0
+const released = new FinalizationRegistry<{ bytes: number }>((held) => {
+  cachedBytes -= held.bytes
+})
+
+function remember(file: File, width: number, copy: File): File {
+  const bytes = copy === file ? 0 : copy.size
+  const entry = cache.get(file)
+  const freed = entry?.held.bytes ?? 0
+  if (cachedBytes - freed + bytes > CACHE_BYTES) return copy
+  cachedBytes += bytes - freed
+  if (entry) {
+    entry.width = width
+    entry.copy = copy
+    entry.held.bytes = bytes
+  } else {
+    const held = { bytes }
+    cache.set(file, { width, copy, held })
+    released.register(file, held)
+  }
+  return copy
+}
+
+/**
  * A copy of `file` at most `maxWidth` px wide, or `file` itself when it is already that small, the
  * copy wouldn't be smaller, or anything fails (the backend then gets the original, as before).
  */
 export async function shrinkForUpload(file: File, maxWidth: number): Promise<File> {
+  const hit = cache.get(file)
+  if (hit?.width === maxWidth) return hit.copy
   const type = file.type === 'image/png' || /\.png$/i.test(file.name) ? 'image/png' : 'image/jpeg'
   await acquire()
   let bitmap: ImageBitmap | null = null
   try {
     // EXIF orientation applied, like the thumbnails: the copy's pixels are upright.
     bitmap = await createImageBitmap(file, { imageOrientation: 'from-image' })
-    if (bitmap.width <= maxWidth) return file
+    if (bitmap.width <= maxWidth) return remember(file, maxWidth, file)
     const width = maxWidth
     const height = Math.max(1, Math.round((bitmap.height * maxWidth) / bitmap.width))
     const canvas = document.createElement('canvas')
@@ -81,7 +119,7 @@ export async function shrinkForUpload(file: File, maxWidth: number): Promise<Fil
       if (exif) body = withExif(new Uint8Array(await blob.arrayBuffer()), exif)
     }
     const copy = new File([body], file.name, { type, lastModified: file.lastModified })
-    return copy.size < file.size ? copy : file
+    return remember(file, maxWidth, copy.size < file.size ? copy : file)
   } catch {
     return file
   } finally {

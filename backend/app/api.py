@@ -46,9 +46,17 @@ async def cull_batch(
             "for this batch only; see `GET /api/v1/settings` for the allowed params and bounds"
         ),
     ] = None,
+    skip: Annotated[
+        list[str] | None,
+        Form(
+            description="Optional analyzer names not to run on this batch (e.g. `classification` when "
+            "re-analyzing with new tuning, since its result doesn't depend on it). Unknown names are "
+            "ignored, so a client works against servers with analyzers switched off"
+        ),
+    ] = None,
 ) -> CullBatchResponse:
-    """Run every registered analyzer on each image. Per-image failures are reported inline.
-    Each result carries its upload `index` and, if supplied, the matching `client_id`."""
+    """Run every registered analyzer (except those in `skip`) on each image. Per-image failures are
+    reported inline. Each result carries its upload `index` and, if supplied, the matching `client_id`."""
     if len(files) > settings.max_files_per_batch:
         raise HTTPException(
             status_code=status.HTTP_413_CONTENT_TOO_LARGE,
@@ -69,6 +77,8 @@ async def cull_batch(
         except InvalidTuningError as exc:
             raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail=str(exc)) from exc
         analyzers = apply_overrides(analyzers, overrides)
+    if skip:
+        analyzers = [a for a in analyzers if a.name not in skip]
     return await process_batch(files, analyzers, executor, settings, client_ids)
 
 

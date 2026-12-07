@@ -12,7 +12,7 @@ import {
   type Photo,
   type StagedFile,
 } from '../lib/photos'
-import { analysisFields, cullPhotos } from '../lib/api'
+import { analysisFields, cullPhotos, warmUp } from '../lib/api'
 import { uploadWidth } from '../lib/upload'
 import { activePreset, type Tuning, type TuningValues } from '../lib/tuning'
 import { ProgressBar } from './ProgressBar'
@@ -56,6 +56,7 @@ export function UploadView({ onAnalyzed, tuning }: UploadViewProps) {
     const rejected = files.length - accepted.length
     setError(rejected > 0 ? `${plural(rejected, 'file')} skipped — only JPG and PNG are supported` : null)
     if (accepted.length === 0) return
+    warmUp() // the page may have been open long enough for the server to go back to sleep
 
     setPreparing({ done: 0, total: accepted.length })
     try {
