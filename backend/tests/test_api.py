@@ -101,6 +101,21 @@ def test_client_ids_length_mismatch_rejected(client):
     assert client.post(URL, files=files, data={"client_ids": ["only-one"]}).status_code == 422
 
 
+def test_skip_leaves_out_named_analyzers(client):
+    files = [("files", ("sharp.png", encode(sharp_image(64, 64), ".png"), "image/png"))]
+    resp = client.post(URL, files=files, data={"skip": ["scene", "underexposure"]})
+    assert resp.status_code == 200
+    assert set(resp.json()["results"][0]["analyses"]) == {"blur", "overexposure"}
+
+
+def test_skip_ignores_unknown_analyzers(client):
+    # Classification is switched off in the tests, like on a server without CLIP.
+    files = [("files", ("sharp.png", encode(sharp_image(64, 64), ".png"), "image/png"))]
+    resp = client.post(URL, files=files, data={"skip": ["classification"]})
+    assert resp.status_code == 200
+    assert set(resp.json()["results"][0]["analyses"]) == {"blur", "overexposure", "underexposure", "scene"}
+
+
 def test_health(client):
     assert client.get("/health").json() == {"status": "ok"}
 

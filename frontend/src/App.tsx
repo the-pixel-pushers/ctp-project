@@ -1,11 +1,19 @@
-import { useRef, useState, useTransition } from 'react'
+import { useEffect, useRef, useState, useTransition } from 'react'
 import { AlertCircle, X } from 'lucide-react'
 import { UploadView } from './components/UploadView'
 import { GalleryView } from './components/GalleryView'
 import { TuningPanel } from './components/TuningPanel'
 import { ProgressBar } from './components/ProgressBar'
 import { PresetSuggestionBanner, type SuggestionState } from './components/PresetSuggestionBanner'
-import { analysisFields, cullPhotos, suggestPreset, type AnalysisFields } from './lib/api'
+import {
+  analysisFields,
+  cullPhotos,
+  keepClassification,
+  REANALYZE_SKIP,
+  suggestPreset,
+  warmUp,
+  type AnalysisFields,
+} from './lib/api'
 import type { Photo } from './lib/photos'
 import { overridesOf, useTuning, valuesEqual, valuesForPreset, type TuningValues } from './lib/tuning'
 import { uploadWidth } from './lib/upload'
@@ -34,6 +42,7 @@ function App() {
   }
   const [photos, setPhotos] = useState<Photo[]>([])
   const tuning = useTuning()
+  useEffect(warmUp, [])
   const [isReanalyzing, setIsReanalyzing] = useState(false)
   const [reanalyzeProgress, setReanalyzeProgress] = useState({ done: 0, total: 0 })
   const [reanalyzeError, setReanalyzeError] = useState<string | null>(null)
@@ -76,7 +85,8 @@ function App() {
         targets.map((p) => p.file),
         overrides,
         (done, total) => setReanalyzeProgress({ done, total }),
-        uploadWidth(tuning.catalog, overrides)
+        uploadWidth(tuning.catalog, overrides),
+        REANALYZE_SKIP
       )
       const updates = new Map<string, AnalysisFields>()
       let failed = 0
@@ -86,7 +96,7 @@ function App() {
           failed++
           return
         }
-        const fields = analysisFields(result.analyses)
+        const fields = keepClassification(targets[i], analysisFields(result.analyses), result.analyses)
         if (!sameFlags(targets[i].flags, fields.flags)) changed++
         updates.set(targets[i].id, fields)
       })

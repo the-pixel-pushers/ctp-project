@@ -31,10 +31,23 @@ interface CullBatchResponse {
   results: ImageResult[]
 }
 
-async function postBatch(files: File[], overrides: TuningValues): Promise<ImageResult[]> {
+/**
+ * Wake the backend without waiting for it. A deployed server scales to zero when idle and needs a
+ * while to start and load CLIP, so pinging it when the page opens (and when photos are added) lets
+ * that happen while thumbnails are being made, instead of on the first analysis request.
+ * `no-cors`: the response is never read, so no CORS check can fail it.
+ */
+export function warmUp(): void {
+  fetch(`${API_BASE}/health`, { mode: 'no-cors' }).catch(() => {
+    /* best effort: a real request reports the error */
+  })
+}
+
+async function postBatch(files: File[], overrides: TuningValues, skip: string[]): Promise<ImageResult[]> {
   const form = new FormData()
   for (const file of files) form.append('files', file, file.name)
   if (Object.keys(overrides).length > 0) form.append('tuning', JSON.stringify(overrides))
+  for (const name of skip) form.append('skip', name)
 
   let res: Response
   try {
@@ -74,10 +87,10 @@ const BATCH_BYTES = 24 * 1024 * 1024
 const MAX_UPLOAD_BYTES = 25 * 1024 * 1024
 
 /** Post the files that fit; the rest get an error result without a request. Order is kept. */
-async function postFitting(files: File[], overrides: TuningValues): Promise<ImageResult[]> {
+async function postFitting(files: File[], overrides: TuningValues, skip: string[]): Promise<ImageResult[]> {
   const fits = (f: File) => f.size <= MAX_UPLOAD_BYTES
   const toSend = files.filter(fits)
-  const sent = toSend.length > 0 ? await postBatch(toSend, overrides) : []
+  const sent = toSend.length > 0 ? await postBatch(toSend, overrides, skip) : []
   if (sent.length !== toSend.length) throw new Error(`Expected ${toSend.length} results, got ${sent.length}`)
   let k = 0
   return files.map((f) =>
@@ -97,19 +110,21 @@ async function postFitting(files: File[], overrides: TuningValues): Promise<Imag
  * `overrides` are the user's tuned analyzer settings (only values that differ from the server
  * defaults). `onProgress` is called with the number of files analyzed so far. With `maxWidth`,
  * wider photos are shrunk before upload (see `uploadWidth`); the result filenames don't change.
+ * Analyzers named in `skip` are not run (a server that doesn't know one ignores it).
  */
 export async function cullPhotos(
   files: File[],
   overrides: TuningValues = {},
   onProgress?: (done: number, total: number) => void,
-  maxWidth?: number
+  maxWidth?: number,
+  skip: string[] = []
 ): Promise<ImageResult[]> {
   onProgress?.(0, files.length)
   return sendInBatches(
     files.length,
     // Shrinking is throttled inside shrinkForUpload; the lookahead keeps a batch ready while one uploads.
     (i) => (maxWidth ? shrinkForUpload(files[i], maxWidth) : Promise.resolve(files[i])),
-    (batch) => postFitting(batch, overrides),
+    (batch) => postFitting(batch, overrides, skip),
     { maxFiles: BATCH_FILES, maxBytes: BATCH_BYTES, inFlight: BATCHES_IN_FLIGHT, lookahead: BATCH_FILES + 2 },
     (done) => onProgress?.(done, files.length)
   )
@@ -152,6 +167,31 @@ export function analysisFields(analyses: Record<string, AnalysisOut>): AnalysisF
     scores: Object.fromEntries(Object.entries(analyses).map(([name, a]) => [name, a.score])),
     metrics: Object.fromEntries(Object.entries(analyses).map(([name, a]) => [name, a.metrics ?? {}])),
     ...categoryFromAnalyses(analyses),
+  }
+}
+
+/**
+ * Subject tagging doesn't depend on tuning, so re-analysis skips the classifier (CLIP, the slowest
+ * analyzer) and keeps each photo's previous result.
+ */
+export const REANALYZE_SKIP = ['classification']
+
+/** `fields` with `previous`'s classification result wherever `analyses` has none. */
+export function keepClassification(
+  previous: AnalysisFields,
+  fields: AnalysisFields,
+  analyses: Record<string, AnalysisOut>
+): AnalysisFields {
+  if (analyses.classification) return fields
+  const carry = <V,>(from: Record<string, V>, into: Record<string, V>) =>
+    'classification' in from ? { ...into, classification: from.classification } : into
+  return {
+    ...fields,
+    flags: carry(previous.flags, fields.flags),
+    scores: carry(previous.scores, fields.scores),
+    metrics: carry(previous.metrics, fields.metrics),
+    category: previous.category,
+    categoryConfidence: previous.categoryConfidence,
   }
 }
 

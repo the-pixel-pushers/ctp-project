@@ -9,6 +9,7 @@ export default defineConfig({
     // Forward API calls to the FastAPI backend so the browser sees one origin.
     proxy: {
       '/api': 'http://localhost:8000',
+      '/health': 'http://localhost:8000', // the warm-up ping (see warmUp in src/lib/api.ts)
     },
   },
 })
